@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from unittest.mock import MagicMock, patch
 
 from pyluxpower import (
+    HoldingState,
     HoldRegister,
     LuxPowerCommandError,
     LuxPowerConnectionError,
@@ -319,22 +320,128 @@ async def test_error_isolation_and_reconnect_refresh(
         mock_client.write_holding.side_effect = LuxPowerCommandError("rejected")
         with pytest.raises(HomeAssistantError):
             await hub.holdings.async_write_holding(HoldRegister.AC_CHARGE_POWER_CMD, 50)
+        assert mock_client.connected is True
+        assert hub.telemetry.last_update_success is True
+        assert hub.holdings.last_update_success is True
+
+        # Timeout error in command disconnects socket and marks both unavailable
+        mock_client.disconnect.reset_mock()
+        mock_client.write_holding.side_effect = LuxPowerTimeoutError("write timeout")
+        with pytest.raises(HomeAssistantError):
+            await hub.holdings.async_write_holding(HoldRegister.AC_CHARGE_POWER_CMD, 50)
+        mock_client.disconnect.assert_awaited_once()
+        assert mock_client.connected is False
+        assert hub.telemetry.last_update_success is False
+        assert hub.holdings.last_update_success is False
+
+        # Reconnect via write command immediately refreshes BOTH coordinators
+        # even right after previous refreshes (bypasses 10s debouncer cooldown)
+        mock_client.write_holding.side_effect = None
+        mock_client.poll_inputs.reset_mock()
+        mock_client.read_all_holdings.reset_mock()
+        await hub.holdings.async_write_holding(HoldRegister.AC_CHARGE_POWER_CMD, 50)
+        await hass.async_block_till_done()
+        assert mock_client.poll_inputs.await_count == 1
+        assert mock_client.read_all_holdings.await_count == 1
+        assert hub.telemetry.last_update_success is True
+        assert hub.holdings.last_update_success is True
     finally:
         await hub.async_shutdown()
 
-    # Reconnect via write command on a fresh hub (outside 10s debouncer cooldown)
-    # refreshes BOTH telemetry and holdings. Also covers holdings.data is None.
+    # Connected command when holdings.data is None on a fresh hub
     fresh = _create_hub(hass)
     try:
         mock_client.write_holding.side_effect = None
         mock_client.connected = True
-        fresh.telemetry.data = await fresh.telemetry._async_update_data()
-        mock_client.connected = False
-        mock_client.poll_inputs.reset_mock()
-        mock_client.read_all_holdings.reset_mock()
         await fresh.holdings.async_write_holding(HoldRegister.AC_CHARGE_POWER_CMD, 50)
-        await hass.async_block_till_done()
-        assert mock_client.poll_inputs.await_count == 1
-        assert mock_client.read_all_holdings.await_count == 1
     finally:
         await fresh.async_shutdown()
+
+
+async def test_command_reconnect_does_not_publish_stale_holdings(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_client: MagicMock,
+) -> None:
+    """Command reconnect performs full read before marking holdings valid."""
+    stale_holdings = HoldingState({21: 128})
+    fresh_holdings = HoldingState({21: 0, int(HoldRegister.AC_CHARGE_POWER_CMD): 50})
+    mock_client.holdings = stale_holdings
+    mock_client.read_all_holdings.return_value = stale_holdings
+
+    mock_config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    hub = mock_config_entry.runtime_data
+    on_disconnect = mock_client.init_kwargs["on_disconnect"]
+    on_holding = mock_client.init_kwargs["on_holding_update"]
+    assert hub.holdings.data.get(21) == 128
+
+    observed_states: list[tuple[bool, int | None]] = []
+    unsub = hub.holdings.async_add_listener(
+        lambda: observed_states.append(
+            (hub.holdings.last_update_success, hub.holdings.data.get(21))
+        )
+    )
+
+    try:
+        # 2. Drop TCP connection -> both coordinators become unavailable
+        mock_client.connected = False
+        on_disconnect(LuxPowerConnectionError("Connection closed by inverter"))
+        await hass.async_block_till_done()
+        assert hub.holdings.last_update_success is False
+        assert hub.telemetry.last_update_success is False
+
+        # Partial push while unsynced must be ignored
+        on_holding({21: 999})
+        assert hub.holdings.last_update_success is False
+        assert hub.holdings.data.get(21) == 128
+
+        # 3. Register 21 changed externally to 0, while client.holdings stays stale
+        mock_client.read_all_holdings.return_value = fresh_holdings
+
+        async def _write_with_echo(reg: HoldRegister, val: int) -> int:
+            on_holding({int(reg): val})
+            return val
+
+        mock_client.write_holding.side_effect = _write_with_echo
+        mock_client.poll_inputs.reset_mock()
+        mock_client.read_all_holdings.reset_mock()
+        observed_states.clear()
+
+        # 4. Reconnect via writing another register
+        await hub.holdings.async_write_holding(HoldRegister.AC_CHARGE_POWER_CMD, 50)
+        await hass.async_block_till_done()
+
+        assert (True, 128) not in observed_states
+        assert hub.holdings.data.get(21) == 0
+        assert hub.holdings.last_update_success is True
+        assert hub.telemetry.last_update_success is True
+        assert mock_client.read_all_holdings.await_count == 1
+        assert mock_client.poll_inputs.await_count == 1
+
+        # If post-reconnect full read fails, stale cache must NOT be marked valid
+        mock_client.connected = False
+        on_disconnect(LuxPowerConnectionError("dropped again"))
+        await hass.async_block_till_done()
+        mock_client.read_all_holdings.side_effect = LuxPowerCommandError("read failed")
+        mock_client.write_holding.side_effect = None
+        await hub.holdings.async_write_holding(HoldRegister.AC_CHARGE_POWER_CMD, 50)
+        await hass.async_block_till_done()
+        assert hub.holdings.last_update_success is False
+
+        # Connected command while holdings unsynced refreshes holdings only
+        mock_client.read_all_holdings.side_effect = None
+        mock_client.poll_inputs.reset_mock()
+        mock_client.read_all_holdings.reset_mock()
+        assert mock_client.connected is True
+        await hub.holdings.async_write_holding(HoldRegister.AC_CHARGE_POWER_CMD, 50)
+        await hass.async_block_till_done()
+        assert mock_client.read_all_holdings.await_count == 1
+        assert mock_client.poll_inputs.await_count == 0
+        assert hub.holdings.last_update_success is True
+    finally:
+        unsub()
+        await hass.config_entries.async_unload(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
