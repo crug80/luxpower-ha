@@ -21,7 +21,7 @@ from homeassistant.config_entries import SOURCE_USER
 from homeassistant.const import CONF_HOST, CONF_PORT, CONF_SCAN_INTERVAL
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
-from tests.conftest import TEST_CONFIG_DATA, TEST_SERIAL
+from tests.conftest import TEST_CONFIG_DATA, TEST_HOST, TEST_SERIAL
 
 CONNECTION_DATA = {
     k: v
@@ -139,6 +139,12 @@ async def test_reconfigure_flow(
     assert result["step_id"] == "reconfigure"
     schema_keys = {key.schema for key in result["data_schema"].schema}
     assert schema_keys == {CONF_HOST, CONF_PORT, CONF_DATALOG, CONF_SERIAL, "model"}
+    suggested = {
+        key.schema: key.description["suggested_value"]
+        for key in result["data_schema"].schema
+        if key.description and "suggested_value" in key.description
+    }
+    assert suggested[CONF_HOST] == TEST_HOST
 
     # Error path first
     mock_client.connect.side_effect = LuxPowerConnectionError("down")
@@ -234,3 +240,14 @@ async def test_options_flow(
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"] == {CONF_HEARTBEATS: False, "scan_interval": 10}
+
+    # Re-opening options exposes saved values via suggested_value
+    reopened = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
+    assert reopened["type"] is FlowResultType.FORM
+    assert reopened["data_schema"] is not None
+    suggested = {
+        key.schema: key.description["suggested_value"]
+        for key in reopened["data_schema"].schema
+        if key.description and "suggested_value" in key.description
+    }
+    assert suggested == {CONF_HEARTBEATS: False, CONF_SCAN_INTERVAL: 10}
