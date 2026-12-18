@@ -23,11 +23,15 @@ async def test_setup_unload_and_options_reload(
 
     assert mock_config_entry.state is ConfigEntryState.LOADED
     assert mock_config_entry.runtime_data is not None
+    assert mock_config_entry.update_listeners == []
 
-    # Trigger options update listener -> reloads entry
-    hass.config_entries.async_update_entry(
-        mock_config_entry,
-        options={CONF_HEARTBEATS: False, "scan_interval": 15},
+    # Updating options via OptionsFlowWithReload reloads the entry automatically
+    opt_result = await hass.config_entries.options.async_init(
+        mock_config_entry.entry_id
+    )
+    await hass.config_entries.options.async_configure(
+        opt_result["flow_id"],
+        user_input={CONF_HEARTBEATS: False, "scan_interval": 15},
     )
     await hass.async_block_till_done()
     assert mock_config_entry.state is ConfigEntryState.LOADED

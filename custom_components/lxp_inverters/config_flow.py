@@ -19,7 +19,7 @@ from homeassistant.config_entries import (
     ConfigEntry,
     ConfigFlow,
     ConfigFlowResult,
-    OptionsFlow,
+    OptionsFlowWithReload,
 )
 from homeassistant.const import CONF_HOST, CONF_PORT, CONF_SCAN_INTERVAL
 from homeassistant.core import callback
@@ -164,7 +164,9 @@ class LuxPowerConfigFlow(ConfigFlow, domain=DOMAIN):
     @staticmethod
     @callback
     @override
-    def async_get_options_flow(config_entry: ConfigEntry[Any]) -> OptionsFlow:
+    def async_get_options_flow(
+        config_entry: ConfigEntry[Any],
+    ) -> OptionsFlowWithReload:
         """Return the options flow handler."""
         return LuxPowerOptionsFlow()
 
@@ -253,7 +255,7 @@ class LuxPowerConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
 
-class LuxPowerOptionsFlow(OptionsFlow):
+class LuxPowerOptionsFlow(OptionsFlowWithReload):
     """Handle options flow for LuxPower Inverters."""
 
     async def async_step_init(
