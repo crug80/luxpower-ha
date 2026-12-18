@@ -15,10 +15,15 @@ from pyluxpower import (
 import pytest
 from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 
-from custom_components.lxp_inverters.const import DEFAULT_HOLDINGS_SCAN_INTERVAL
+from custom_components.lxp_inverters.const import (
+    DEFAULT_HOLDINGS_SCAN_INTERVAL,
+    DOMAIN,
+)
 from custom_components.lxp_inverters.coordinator import LuxPowerHub
+from homeassistant.const import STATE_ON, STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.util import dt as dt_util
 from tests.conftest import (
@@ -108,6 +113,63 @@ async def test_telemetry_pushes_do_not_starve_holdings_polling(
     await hass.async_block_till_done()
 
 
+async def test_tcp_disconnect_marks_entities_unavailable_and_recovers(
+    hass: HomeAssistant,
+    entity_registry: er.EntityRegistry,
+    mock_config_entry: MockConfigEntry,
+    mock_client: MagicMock,
+) -> None:
+    """TCP disconnect marks entities unavailable immediately until reconnect."""
+    mock_config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    hub = mock_config_entry.runtime_data
+    pv_entity_id = entity_registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{TEST_SERIAL}_pv_power"
+    )
+    eps_entity_id = entity_registry.async_get_entity_id(
+        "switch", DOMAIN, f"{TEST_SERIAL}_eps_mode"
+    )
+    assert pv_entity_id is not None
+    assert eps_entity_id is not None
+
+    assert hub.telemetry.last_update_success is True
+    assert hub.holdings.last_update_success is True
+    pv_state = hass.states.get(pv_entity_id)
+    eps_state = hass.states.get(eps_entity_id)
+    assert pv_state is not None and pv_state.state == "276"
+    assert eps_state is not None and eps_state.state == STATE_ON
+
+    # Simulate unexpected TCP disconnect from pyluxpower reader loop
+    mock_client.connected = False
+    on_disconnect = mock_client.init_kwargs["on_disconnect"]
+    on_disconnect(LuxPowerConnectionError("Connection closed by inverter"))
+    await hass.async_block_till_done()
+
+    assert hub.telemetry.last_update_success is False
+    assert hub.holdings.last_update_success is False
+    pv_state = hass.states.get(pv_entity_id)
+    eps_state = hass.states.get(eps_entity_id)
+    assert pv_state is not None and pv_state.state == STATE_UNAVAILABLE
+    assert eps_state is not None and eps_state.state == STATE_UNAVAILABLE
+
+    # Recovery via telemetry refresh reconnects and refreshes both coordinators
+    await hub.telemetry.async_refresh()
+    await hass.async_block_till_done()
+
+    assert mock_client.connected is True
+    assert hub.telemetry.last_update_success is True
+    assert hub.holdings.last_update_success is True
+    pv_state = hass.states.get(pv_entity_id)
+    eps_state = hass.states.get(eps_entity_id)
+    assert pv_state is not None and pv_state.state == "276"
+    assert eps_state is not None and eps_state.state == STATE_ON
+
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+
 async def test_push_dedup_and_disconnect_callback(
     hass: HomeAssistant,
     mock_client: MagicMock,
@@ -165,8 +227,12 @@ async def test_push_dedup_and_disconnect_callback(
         assert hub.holdings.data.get(21) == current_reg_21 ^ 128
         assert holdings_notifications == 1
 
-        # Disconnect callback logs without raising
-        hub._handle_disconnect(RuntimeError("dropped"))
+        # Disconnect callback with None exception marks both coordinators unavailable
+        hub._handle_disconnect(None)
+        assert hub.telemetry.last_update_success is False
+        assert hub.holdings.last_update_success is False
+        assert isinstance(hub.telemetry.last_exception, LuxPowerConnectionError)
+        assert isinstance(hub.holdings.last_exception, LuxPowerConnectionError)
     finally:
         unsub_t()
         unsub_h()
@@ -201,14 +267,16 @@ async def test_error_isolation_and_reconnect_refresh(
             await hub.holdings._async_update_data()
         mock_client.disconnect.assert_not_awaited()
         assert mock_client.connected is True
+        assert hub.telemetry.last_update_success is True
         mock_client.read_all_holdings.side_effect = None
 
-        # LuxPowerTimeoutError on telemetry disconnects shared socket
+        # Timeout on telemetry disconnects socket and marks sibling unavailable
         mock_client.poll_inputs.side_effect = LuxPowerTimeoutError("timeout")
         with pytest.raises(UpdateFailed):
             await hub.telemetry._async_update_data()
         mock_client.disconnect.assert_awaited_once()
         assert mock_client.connected is False
+        assert hub.holdings.last_update_success is False
         mock_client.poll_inputs.side_effect = None
 
         # Reconnect via telemetry poll triggers holdings refresh
@@ -219,14 +287,16 @@ async def test_error_isolation_and_reconnect_refresh(
         assert mock_client.connected is True
         assert mock_client.poll_inputs.await_count == 1
         assert mock_client.read_all_holdings.await_count == 1
+        assert hub.holdings.last_update_success is True
 
-        # LuxPowerConnectionError on holdings disconnects shared socket
+        # Connection error on holdings disconnects socket and marks sibling unavailable
         mock_client.disconnect.reset_mock()
         mock_client.read_all_holdings.side_effect = LuxPowerConnectionError("reset")
         with pytest.raises(UpdateFailed):
             await hub.holdings._async_update_data()
         mock_client.disconnect.assert_awaited_once()
         assert mock_client.connected is False
+        assert hub.telemetry.last_update_success is False
         mock_client.read_all_holdings.side_effect = None
 
         # Reconnect via holdings poll triggers telemetry refresh
@@ -237,6 +307,7 @@ async def test_error_isolation_and_reconnect_refresh(
         assert mock_client.connected is True
         assert mock_client.read_all_holdings.await_count == 1
         assert mock_client.poll_inputs.await_count == 1
+        assert hub.telemetry.last_update_success is True
 
         # Other command helpers + error translation
         await hub.holdings.async_set_switch(lambda c, en: c.set_ac_charge(en), True)
