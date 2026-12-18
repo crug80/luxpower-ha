@@ -3,7 +3,7 @@
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 import logging
-from typing import Any, NoReturn, override
+from typing import Any, Literal, NoReturn, override
 
 from pyluxpower import (
     BaseInverterModel,
@@ -23,6 +23,7 @@ from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
 from .const import (
     CONNECT_TIMEOUT,
@@ -60,6 +61,18 @@ class LuxPowerHub:
         self._has_connected = False
         self._reconnect_attempts = 0
         self._unsub_reconnect: CALLBACK_TYPE | None = None
+        self.reconnect_count = 0
+        self.timeout_count = 0
+        self.consecutive_errors = 0
+        self.last_packet_at: datetime | None = None
+        self.last_poll_at: datetime | None = None
+        self.last_telemetry_poll_at: datetime | None = None
+        self.last_holdings_poll_at: datetime | None = None
+        self.last_update_source: Literal["push", "polling"] | None = None
+        self.telemetry_last_update_source: Literal["push", "polling"] | None = None
+        self.holdings_last_update_source: (
+            Literal["push", "polling", "command"] | None
+        ) = None
         self.client = LuxPowerClient(
             host=host,
             port=port,
@@ -143,8 +156,44 @@ class LuxPowerHub:
         )
 
     @callback
+    def record_telemetry_update(self, source: Literal["push", "polling"]) -> None:
+        """Record a successful telemetry update from push or active polling."""
+        now = dt_util.utcnow()
+        self.last_packet_at = now
+        self.consecutive_errors = 0
+        self.last_update_source = source
+        self.telemetry_last_update_source = source
+        if source == "polling":
+            self.last_poll_at = now
+            self.last_telemetry_poll_at = now
+
+    @callback
+    def record_holdings_update(
+        self, source: Literal["push", "polling", "command"]
+    ) -> None:
+        """Record a successful holdings update from push, polling, or command."""
+        now = dt_util.utcnow()
+        self.last_packet_at = now
+        self.consecutive_errors = 0
+        self.holdings_last_update_source = source
+        if source == "polling":
+            self.last_poll_at = now
+            self.last_holdings_poll_at = now
+            self.last_update_source = "polling"
+        elif source == "push":
+            self.last_update_source = "push"
+
+    @callback
+    def record_error(self, err: Exception | None) -> None:
+        """Record a connection, timeout, or command error."""
+        self.consecutive_errors += 1
+        if isinstance(err, LuxPowerTimeoutError):
+            self.timeout_count += 1
+
+    @callback
     def _handle_disconnect(self, exc: Exception | None) -> None:
         _LOGGER.debug("Inverter %s disconnected: %s", self.serial, exc)
+        self.record_error(exc)
         err = exc or LuxPowerConnectionError("Disconnected from inverter")
         self._mark_coordinators_unavailable(err)
         self._schedule_initial_reconnect()
@@ -157,6 +206,8 @@ class LuxPowerHub:
         reconnected = self._has_connected
         await self.client.connect()
         self._has_connected = True
+        if reconnected:
+            self.reconnect_count += 1
         return reconnected
 
     async def async_handle_transport_error(
@@ -177,6 +228,7 @@ class LuxPowerHub:
         source: DataUpdateCoordinator[Any] | None = None,
     ) -> NoReturn:
         """Handle a polling error and raise a translated UpdateFailed."""
+        self.record_error(err)
         await self.async_handle_transport_error(err, exclude=source)
         retry_after: float | None = None
         if (
@@ -243,6 +295,7 @@ class LuxPowerTelemetryCoordinator(DataUpdateCoordinator[InputData]):
     @callback
     def async_handle_push(self, inputs: InputData) -> None:
         """Handle pushed telemetry, resetting the fallback polling timer."""
+        self.hub.record_telemetry_update("push")
         if self.last_update_success and self.data == inputs:
             self._skip_listener_update = True
             try:
@@ -262,6 +315,7 @@ class LuxPowerTelemetryCoordinator(DataUpdateCoordinator[InputData]):
             await self.hub.async_handle_poll_error(err, source=self)
 
         self.hub.reset_reconnect_backoff()
+        self.hub.record_telemetry_update("polling")
         if reconnected:
             self.hub.schedule_reconnect_refresh(exclude=self)
         return inputs
@@ -300,6 +354,7 @@ class LuxPowerHoldingsCoordinator(DataUpdateCoordinator[HoldingState]):
         """Merge a partial holding update without delaying the periodic full sync."""
         if self.data is None or not self.last_update_success:
             return
+        self.hub.record_holdings_update("push")
         current = self.data.registers
         if all(current.get(reg) == val for reg, val in updates.items()):
             return
@@ -316,6 +371,7 @@ class LuxPowerHoldingsCoordinator(DataUpdateCoordinator[HoldingState]):
             await self.hub.async_handle_poll_error(err, source=self)
 
         self.hub.reset_reconnect_backoff()
+        self.hub.record_holdings_update("polling")
         if reconnected:
             self.hub.schedule_reconnect_refresh(exclude=self)
         return HoldingState(dict(holdings.registers))
@@ -327,12 +383,15 @@ class LuxPowerHoldingsCoordinator(DataUpdateCoordinator[HoldingState]):
             reconnected = await self.hub.async_ensure_connected()
             await action(self.hub.client)
         except LuxPowerError as err:
+            self.hub.record_error(err)
             await self.hub.async_handle_transport_error(err)
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
                 translation_key="command_failed",
                 translation_placeholders={"error": str(err)},
             ) from err
+
+        self.hub.record_holdings_update("command")
 
         if reconnected or not self.last_update_success:
             if reconnected:

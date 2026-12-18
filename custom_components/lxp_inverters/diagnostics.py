@@ -1,6 +1,8 @@
 """Diagnostics support for LuxPower Inverters."""
 
 from dataclasses import asdict
+from datetime import datetime
+from importlib.metadata import version
 from typing import Any
 
 from homeassistant.components.diagnostics import async_redact_data
@@ -13,6 +15,10 @@ from .const import CONF_DATALOG, CONF_SERIAL
 TO_REDACT = {CONF_HOST, CONF_DATALOG, CONF_SERIAL}
 
 
+def _format_dt(value: datetime | None) -> str | None:
+    return value.isoformat() if value is not None else None
+
+
 async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: LuxPowerConfigEntry
 ) -> dict[str, Any]:
@@ -23,10 +29,28 @@ async def async_get_config_entry_diagnostics(
             "data": async_redact_data(dict(entry.data), TO_REDACT),
             "options": dict(entry.options),
         },
+        "library": {
+            "pyluxpower_version": version("pyluxpower"),
+        },
         "model": {
             "model_id": hub.model.model_id,
             "display_name": hub.model.display_name,
             "capabilities": asdict(hub.model.capabilities),
+        },
+        "connection": {
+            "connected": bool(hub.client.connected),
+            "telemetry_available": hub.telemetry.last_update_success,
+            "holdings_available": hub.holdings.last_update_success,
+            "last_packet_at": _format_dt(hub.last_packet_at),
+            "last_poll_at": _format_dt(hub.last_poll_at),
+            "last_telemetry_poll_at": _format_dt(hub.last_telemetry_poll_at),
+            "last_holdings_poll_at": _format_dt(hub.last_holdings_poll_at),
+            "reconnect_count": hub.reconnect_count,
+            "timeout_count": hub.timeout_count,
+            "consecutive_errors": hub.consecutive_errors,
+            "last_update_source": hub.last_update_source,
+            "telemetry_last_update_source": hub.telemetry_last_update_source,
+            "holdings_last_update_source": hub.holdings_last_update_source,
         },
         "data": {
             "inputs": asdict(hub.telemetry.data),
