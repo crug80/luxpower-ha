@@ -8,6 +8,7 @@ from pyluxpower import (
     LuxPowerError,
     LuxPowerTimeoutError,
 )
+import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.lxp_inverters.const import (
@@ -165,6 +166,7 @@ async def test_reconfigure_preserves_options_flow_settings(
     hass: HomeAssistant,
     mock_config_entry: MockConfigEntry,
     mock_client: MagicMock,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Reconfigure keeps runtime options untouched and validates with active values."""
     mock_config_entry.add_to_hass(hass)
@@ -196,6 +198,7 @@ async def test_reconfigure_preserves_options_flow_settings(
 
     assert rec_result["type"] is FlowResultType.ABORT
     assert rec_result["reason"] == "reconfigure_successful"
+    assert "has an update listener" not in caplog.text
     assert mock_config_entry.data[CONF_HOST] == "192.168.80.99"
     assert mock_config_entry.options == {
         CONF_HEARTBEATS: False,
