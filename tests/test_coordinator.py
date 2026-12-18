@@ -176,8 +176,10 @@ async def test_push_dedup_and_disconnect_callback(
     hass: HomeAssistant,
     mock_client: MagicMock,
 ) -> None:
-    """Test telemetry poll echo dedup, holding no-op dedup, and disconnect log."""
+    """Test value-based dedup for polls, pushes, commands, and disconnect log."""
     hub = _create_hub(hass)
+    assert hub.telemetry.always_update is False
+    assert hub.holdings.always_update is False
 
     telemetry_notifications = 0
     holdings_notifications = 0
@@ -198,36 +200,50 @@ async def test_push_dedup_and_disconnect_callback(
         hub._handle_holding_push({21: 128})
         assert holdings_notifications == 0
 
-        # First poll establishes connection and caches polled InputData reference
+        # Initial telemetry poll establishes connection and notifies listeners once
         mock_client.connected = False
-        polled_inputs = await hub.telemetry._async_update_data()
+        await hub.telemetry.async_refresh()
         mock_client.connect.assert_awaited_once()
-        assert polled_inputs.soc == 29
-
-        # Echoed push of the exact polled InputData instance is deduplicated
-        hub._handle_input_push(polled_inputs)
-        assert telemetry_notifications == 0
-
-        # New pushed InputData instance updates telemetry and notifies listeners
-        pushed_inputs = build_input_data()
-        hub._handle_input_push(pushed_inputs)
-        assert hub.telemetry.data is pushed_inputs
+        assert hub.telemetry.data.soc == 29
         assert telemetry_notifications == 1
 
-        # Populate holdings data
-        hub.holdings.data = await hub.holdings._async_update_data()
-        assert holdings_notifications == 0
+        # Polling identical InputData triggers no listener notification
+        await hub.telemetry.async_refresh()
+        assert telemetry_notifications == 1
+
+        # Identical telemetry push resets fallback timer without notifying listeners
+        original_unsub = hub.telemetry._unsub_refresh
+        assert original_unsub is not None
+        hub._handle_input_push(build_input_data())
+        assert hub.telemetry._unsub_refresh is not original_unsub
+        assert telemetry_notifications == 1
+
+        # Changed telemetry push updates data and notifies listeners
+        changed_inputs = replace(build_input_data(), soc=42)
+        hub._handle_input_push(changed_inputs)
+        assert hub.telemetry.data is changed_inputs
+        assert telemetry_notifications == 2
+
+        # Polling identical HoldingState triggers no duplicate notifications
+        await hub.holdings.async_refresh()
+        assert holdings_notifications == 1
+        await hub.holdings.async_refresh()
+        assert holdings_notifications == 1
+
+        # Command with unchanged holdings cache skips listener notification
+        await hub.holdings.async_sync_time(datetime(2026, 12, 18, 12, 0, 0))
+        assert holdings_notifications == 1
 
         # No-op holding push with unchanged value skips listener notification
         current_reg_21 = hub.holdings.data.get(21)
         assert current_reg_21 is not None
         hub._handle_holding_push({21: current_reg_21})
-        assert holdings_notifications == 0
+        assert holdings_notifications == 1
 
         # Changed holding push merges and notifies listeners
         hub._handle_holding_push({21: current_reg_21 ^ 128})
         assert hub.holdings.data.get(21) == current_reg_21 ^ 128
-        assert holdings_notifications == 1
+        assert holdings_notifications == 2
 
         # Disconnect callback with None exception marks both coordinators unavailable
         hub._handle_disconnect(None)
@@ -235,6 +251,11 @@ async def test_push_dedup_and_disconnect_callback(
         assert hub.holdings.last_update_success is False
         assert isinstance(hub.telemetry.last_exception, LuxPowerConnectionError)
         assert isinstance(hub.holdings.last_exception, LuxPowerConnectionError)
+
+        # Identical telemetry push while unavailable restores availability & notifies
+        hub._handle_input_push(changed_inputs)
+        assert hub.telemetry.last_update_success is True
+        assert telemetry_notifications == 4  # +1 on disconnect, +1 on recovery
     finally:
         unsub_t()
         unsub_h()

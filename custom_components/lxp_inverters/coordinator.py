@@ -228,15 +228,27 @@ class LuxPowerTelemetryCoordinator(DataUpdateCoordinator[InputData]):
             _LOGGER,
             name=f"{DOMAIN}_{hub.serial}_telemetry",
             update_interval=timedelta(seconds=scan_interval),
+            always_update=False,
         )
         self.hub = hub
-        self._last_polled_inputs: InputData | None = None
+        self._skip_listener_update = False
+
+    @override
+    @callback
+    def async_update_listeners(self) -> None:
+        if self._skip_listener_update:
+            return
+        super().async_update_listeners()
 
     @callback
     def async_handle_push(self, inputs: InputData) -> None:
         """Handle pushed telemetry, resetting the fallback polling timer."""
-        if inputs is self._last_polled_inputs:
-            self._last_polled_inputs = None
+        if self.last_update_success and self.data == inputs:
+            self._skip_listener_update = True
+            try:
+                self.async_set_updated_data(inputs)
+            finally:
+                self._skip_listener_update = False
             return
         self.async_set_updated_data(inputs)
 
@@ -250,7 +262,6 @@ class LuxPowerTelemetryCoordinator(DataUpdateCoordinator[InputData]):
             await self.hub.async_handle_poll_error(err, source=self)
 
         self.hub.reset_reconnect_backoff()
-        self._last_polled_inputs = inputs
         if reconnected:
             self.hub.schedule_reconnect_refresh(exclude=self)
         return inputs
@@ -271,12 +282,15 @@ class LuxPowerHoldingsCoordinator(DataUpdateCoordinator[HoldingState]):
             _LOGGER,
             name=f"{DOMAIN}_{hub.serial}_holdings",
             update_interval=timedelta(seconds=scan_interval),
+            always_update=False,
         )
         self.hub = hub
 
     @callback
     def _publish_holdings(self, holdings: HoldingState) -> None:
         """Update cached holding state without rescheduling periodic full polling."""
+        if self.last_update_success and self.data == holdings:
+            return
         self.data = holdings
         self.last_update_success = True
         self.async_update_listeners()
