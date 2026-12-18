@@ -32,6 +32,8 @@ from . import LuxPowerConfigEntry
 from .coordinator import LuxPowerTelemetryCoordinator
 from .entity import LuxPowerEntity
 
+PARALLEL_UPDATES = 0
+
 
 @dataclass(frozen=True, kw_only=True)
 class LuxPowerSensorEntityDescription(SensorEntityDescription):

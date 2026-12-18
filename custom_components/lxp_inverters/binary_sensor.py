@@ -18,6 +18,8 @@ from . import LuxPowerConfigEntry
 from .coordinator import LuxPowerHoldingsCoordinator
 from .entity import LuxPowerEntity
 
+PARALLEL_UPDATES = 0
+
 
 @dataclass(frozen=True, kw_only=True)
 class LuxPowerBinarySensorEntityDescription(BinarySensorEntityDescription):

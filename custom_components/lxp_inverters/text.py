@@ -16,6 +16,8 @@ from .const import DOMAIN
 from .coordinator import LuxPowerHoldingsCoordinator
 from .entity import LuxPowerEntity
 
+PARALLEL_UPDATES = 1
+
 TIME_SLOT_PATTERN = r"^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$"
 
 
