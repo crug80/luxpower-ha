@@ -26,13 +26,7 @@
           "port": "TCP port",
           "datalog": "Datalogger serial",
           "serial": "Inverter serial",
-          "model": "Inverter model",
-          "heartbeats": "Reply to inverter heartbeats",
-          "scan_interval": "Polling interval (seconds)"
-        },
-        "data_description": {
-          "heartbeats": "Enable when disconnected from the LuxPower cloud; disable when cloud connection is active.",
-          "scan_interval": "Active polling interval in seconds (5 to 3600) in addition to local push updates."
+          "model": "Inverter model"
         }
       }
     },
