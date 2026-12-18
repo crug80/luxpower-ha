@@ -84,8 +84,25 @@ class LuxPowerHub:
         self.holdings.async_handle_push(updates)
 
     @callback
+    def _mark_coordinators_unavailable(
+        self,
+        err: Exception,
+        *,
+        exclude: DataUpdateCoordinator[Any] | None = None,
+    ) -> None:
+        coordinators: tuple[DataUpdateCoordinator[Any], ...] = (
+            self.telemetry,
+            self.holdings,
+        )
+        for coordinator in coordinators:
+            if coordinator is not exclude:
+                coordinator.async_set_update_error(err)
+
+    @callback
     def _handle_disconnect(self, exc: Exception | None) -> None:
         _LOGGER.debug("Inverter %s disconnected: %s", self.serial, exc)
+        err = exc or LuxPowerConnectionError("Disconnected from inverter")
+        self._mark_coordinators_unavailable(err)
 
     async def async_ensure_connected(self) -> bool:
         """Ensure the shared TCP client is connected; return True if reconnected."""
@@ -97,10 +114,16 @@ class LuxPowerHub:
         self._has_connected = True
         return reconnected
 
-    async def async_handle_poll_error(self, err: LuxPowerError) -> NoReturn:
+    async def async_handle_poll_error(
+        self,
+        err: LuxPowerError,
+        *,
+        source: DataUpdateCoordinator[Any] | None = None,
+    ) -> NoReturn:
         """Handle a polling error and raise a translated UpdateFailed."""
         if isinstance(err, LuxPowerConnectionError | LuxPowerTimeoutError):
             await self.client.disconnect()
+            self._mark_coordinators_unavailable(err, exclude=source)
         raise UpdateFailed(
             translation_domain=DOMAIN,
             translation_key="update_failed",
@@ -160,7 +183,7 @@ class LuxPowerTelemetryCoordinator(DataUpdateCoordinator[InputData]):
             reconnected = await self.hub.async_ensure_connected()
             inputs = await self.hub.client.poll_inputs()
         except LuxPowerError as err:
-            await self.hub.async_handle_poll_error(err)
+            await self.hub.async_handle_poll_error(err, source=self)
 
         self._last_polled_inputs = inputs
         if reconnected:
@@ -211,7 +234,7 @@ class LuxPowerHoldingsCoordinator(DataUpdateCoordinator[HoldingState]):
             reconnected = await self.hub.async_ensure_connected()
             holdings = await self.hub.client.read_all_holdings()
         except LuxPowerError as err:
-            await self.hub.async_handle_poll_error(err)
+            await self.hub.async_handle_poll_error(err, source=self)
 
         if reconnected:
             self.hub.schedule_reconnect_refresh(exclude=self)
