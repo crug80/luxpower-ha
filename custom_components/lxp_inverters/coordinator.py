@@ -114,6 +114,17 @@ class LuxPowerHub:
         self._has_connected = True
         return reconnected
 
+    async def async_handle_transport_error(
+        self,
+        err: LuxPowerError,
+        *,
+        exclude: DataUpdateCoordinator[Any] | None = None,
+    ) -> None:
+        """Disconnect shared socket and mark coordinators unavailable on error."""
+        if isinstance(err, LuxPowerConnectionError | LuxPowerTimeoutError):
+            await self.client.disconnect()
+            self._mark_coordinators_unavailable(err, exclude=exclude)
+
     async def async_handle_poll_error(
         self,
         err: LuxPowerError,
@@ -121,9 +132,7 @@ class LuxPowerHub:
         source: DataUpdateCoordinator[Any] | None = None,
     ) -> NoReturn:
         """Handle a polling error and raise a translated UpdateFailed."""
-        if isinstance(err, LuxPowerConnectionError | LuxPowerTimeoutError):
-            await self.client.disconnect()
-            self._mark_coordinators_unavailable(err, exclude=source)
+        await self.async_handle_transport_error(err, exclude=source)
         raise UpdateFailed(
             translation_domain=DOMAIN,
             translation_key="update_failed",
@@ -132,7 +141,7 @@ class LuxPowerHub:
 
     @callback
     def schedule_reconnect_refresh(
-        self, *, exclude: DataUpdateCoordinator[Any] | None = None
+        self, *, exclude: DataUpdateCoordinator[Any]
     ) -> None:
         """Trigger immediate full refresh on sibling coordinator(s) after reconnect."""
         coordinators: tuple[DataUpdateCoordinator[Any], ...] = (
@@ -141,7 +150,7 @@ class LuxPowerHub:
         )
         for coordinator in coordinators:
             if coordinator is not exclude:
-                self.hass.async_create_task(coordinator.async_request_refresh())
+                self.hass.async_create_task(coordinator.async_refresh())
 
     async def async_shutdown(self) -> None:
         """Shut down both coordinators and close the shared TCP client."""
@@ -219,7 +228,7 @@ class LuxPowerHoldingsCoordinator(DataUpdateCoordinator[HoldingState]):
     @callback
     def async_handle_push(self, updates: dict[int, int]) -> None:
         """Merge a partial holding update without delaying the periodic full sync."""
-        if self.data is None:
+        if self.data is None or not self.last_update_success:
             return
         current = self.data.registers
         if all(current.get(reg) == val for reg, val in updates.items()):
@@ -245,14 +254,19 @@ class LuxPowerHoldingsCoordinator(DataUpdateCoordinator[HoldingState]):
             reconnected = await self.hub.async_ensure_connected()
             await coro
         except LuxPowerError as err:
+            await self.hub.async_handle_transport_error(err)
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
                 translation_key="command_failed",
                 translation_placeholders={"error": str(err)},
             ) from err
 
-        if reconnected:
-            self.hub.schedule_reconnect_refresh()
+        if reconnected or not self.last_update_success:
+            if reconnected:
+                self.hub.schedule_reconnect_refresh(exclude=self)
+            await self.async_refresh()
+            return
+
         if self.data is not None:
             self._publish_holdings(
                 HoldingState(dict(self.hub.client.holdings.registers))
