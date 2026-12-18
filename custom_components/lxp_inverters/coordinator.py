@@ -320,10 +320,12 @@ class LuxPowerHoldingsCoordinator(DataUpdateCoordinator[HoldingState]):
             self.hub.schedule_reconnect_refresh(exclude=self)
         return HoldingState(dict(holdings.registers))
 
-    async def _run_command(self, coro: Awaitable[object]) -> None:
+    async def _run_command(
+        self, action: Callable[[LuxPowerClient], Awaitable[object]]
+    ) -> None:
         try:
             reconnected = await self.hub.async_ensure_connected()
-            await coro
+            await action(self.hub.client)
         except LuxPowerError as err:
             await self.hub.async_handle_transport_error(err)
             raise HomeAssistantError(
@@ -347,20 +349,20 @@ class LuxPowerHoldingsCoordinator(DataUpdateCoordinator[HoldingState]):
         self, setter: Callable[[LuxPowerClient, bool], Awaitable[int]], enable: bool
     ) -> None:
         """Execute a boolean switch command and refresh cached holding state."""
-        await self._run_command(setter(self.hub.client, enable))
+        await self._run_command(lambda client: setter(client, enable))
 
     async def async_write_holding(self, register: HoldRegister, value: int) -> None:
         """Write an integer holding register value."""
-        await self._run_command(self.hub.client.write_holding(register, value))
+        await self._run_command(lambda client: client.write_holding(register, value))
 
     async def async_set_time_slot(
         self, slot_type: TimeSlotType, slot: int, time_slot: TimeSlot
     ) -> None:
         """Write a schedule time slot."""
         await self._run_command(
-            self.hub.client.set_time_slot(slot_type, slot, time_slot)
+            lambda client: client.set_time_slot(slot_type, slot, time_slot)
         )
 
     async def async_sync_time(self, now: datetime) -> None:
         """Synchronize inverter clock with local Home Assistant time."""
-        await self._run_command(self.hub.client.sync_time(now=now))
+        await self._run_command(lambda client: client.sync_time(now=now))

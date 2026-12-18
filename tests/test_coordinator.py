@@ -2,7 +2,9 @@
 
 from dataclasses import replace
 from datetime import datetime, timedelta
+import gc
 from unittest.mock import MagicMock, patch
+import warnings
 
 from pyluxpower import (
     HoldingState,
@@ -595,3 +597,31 @@ async def test_shutdown_cancels_pending_reconnect_timer(
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=15))
     await hass.async_block_till_done()
     mock_client.connect.assert_not_awaited()
+
+
+async def test_command_connect_failure_does_not_create_unawaited_coroutine(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+) -> None:
+    """Failed connect in _run_command never instantiates the client coroutine."""
+    hub = _create_hub(hass)
+    mock_client.connected = False
+    mock_client.connect.side_effect = LuxPowerConnectionError("offline")
+    mock_client.write_holding.reset_mock()
+
+    try:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", RuntimeWarning)
+            with pytest.raises(HomeAssistantError):
+                await hub.holdings.async_write_holding(
+                    HoldRegister.AC_CHARGE_POWER_CMD, 50
+                )
+            gc.collect()
+    finally:
+        await hub.async_shutdown()
+
+    mock_client.write_holding.assert_not_called()
+    assert not any(
+        issubclass(w.category, RuntimeWarning) and "was never awaited" in str(w.message)
+        for w in caught
+    )
