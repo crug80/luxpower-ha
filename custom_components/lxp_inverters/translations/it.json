@@ -1,0 +1,228 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connetti inverter LuxPower",
+        "description": "Inserisci i parametri di rete locale e i numeri seriali del datalogger e dell'inverter LuxPower.",
+        "data": {
+          "host": "Host / Indirizzo IP",
+          "port": "Porta TCP",
+          "datalog": "Seriale datalogger",
+          "serial": "Seriale inverter",
+          "model": "Modello inverter",
+          "heartbeats": "Rispondi agli heartbeat dell'inverter",
+          "scan_interval": "Intervallo di polling (secondi)"
+        },
+        "data_description": {
+          "heartbeats": "Abilita se disconnesso dal cloud LuxPower; disabilita se la connessione cloud è attiva.",
+          "scan_interval": "Intervallo di polling attivo in secondi (da 5 a 3600) in aggiunta agli aggiornamenti push locali."
+        }
+      },
+      "reconfigure": {
+        "title": "Riconfigura inverter LuxPower",
+        "description": "Aggiorna i parametri di connessione dell'inverter LuxPower senza perdere entità o storico.",
+        "data": {
+          "host": "Host / Indirizzo IP",
+          "port": "Porta TCP",
+          "datalog": "Seriale datalogger",
+          "serial": "Seriale inverter",
+          "model": "Modello inverter",
+          "heartbeats": "Rispondi agli heartbeat dell'inverter",
+          "scan_interval": "Intervallo di polling (secondi)"
+        },
+        "data_description": {
+          "heartbeats": "Abilita se disconnesso dal cloud LuxPower; disabilita se la connessione cloud è attiva.",
+          "scan_interval": "Intervallo di polling attivo in secondi (da 5 a 3600) in aggiunta agli aggiornamenti push locali."
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Impossibile connettersi al datalogger dell'inverter.",
+      "timeout": "Timeout in attesa di risposta dall'inverter.",
+      "invalid_datalog": "Il seriale del datalogger deve essere esattamente di 10 caratteri ASCII.",
+      "invalid_serial": "Il seriale dell'inverter deve essere esattamente di 10 caratteri ASCII.",
+      "unknown": "Errore imprevisto durante la connessione all'inverter."
+    },
+    "abort": {
+      "already_configured": "Questo inverter è già configurato.",
+      "reconfigure_successful": "Configurazione dell'inverter aggiornata con successo."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Opzioni LuxPower",
+        "description": "Configura la gestione degli heartbeat e l'intervallo di polling attivo.",
+        "data": {
+          "heartbeats": "Rispondi agli heartbeat dell'inverter",
+          "scan_interval": "Intervallo di polling (secondi)"
+        },
+        "data_description": {
+          "heartbeats": "Abilita se disconnesso dal cloud LuxPower; disabilita se la connessione cloud è attiva.",
+          "scan_interval": "Intervallo di polling attivo in secondi (da 5 a 3600)."
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "update_failed": {
+      "message": "Aggiornamento dati inverter non riuscito: {error}"
+    },
+    "command_failed": {
+      "message": "Comando inverter non riuscito: {error}"
+    },
+    "invalid_time_slot": {
+      "message": "Fascia oraria non valida {value}. Formato atteso HH:MM-HH:MM."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "inverter_status": { "name": "Stato inverter" },
+      "fault_code": { "name": "Codice guasto" },
+      "warning_code": { "name": "Codice avviso" },
+      "total_runtime": { "name": "Tempo di funzionamento" },
+      "inverter_temperature": { "name": "Temperatura inverter" },
+      "radiator_1_temperature": { "name": "Temperatura radiatore 1" },
+      "radiator_2_temperature": { "name": "Temperatura radiatore 2" },
+      "battery_temperature": { "name": "Temperatura batteria" },
+      "pv_power": { "name": "Potenza fotovoltaico" },
+      "pv1_power": { "name": "Potenza FV stringa 1" },
+      "pv2_power": { "name": "Potenza FV stringa 2" },
+      "pv3_power": { "name": "Potenza FV stringa 3" },
+      "pv1_voltage": { "name": "Tensione FV stringa 1" },
+      "pv2_voltage": { "name": "Tensione FV stringa 2" },
+      "pv3_voltage": { "name": "Tensione FV stringa 3" },
+      "pv_energy_today": { "name": "Produzione FV oggi" },
+      "pv1_energy_today": { "name": "Produzione FV stringa 1 oggi" },
+      "pv2_energy_today": { "name": "Produzione FV stringa 2 oggi" },
+      "pv3_energy_today": { "name": "Produzione FV stringa 3 oggi" },
+      "pv_energy_total": { "name": "Produzione FV totale" },
+      "pv1_energy_total": { "name": "Produzione FV stringa 1 totale" },
+      "pv2_energy_total": { "name": "Produzione FV stringa 2 totale" },
+      "pv3_energy_total": { "name": "Produzione FV stringa 3 totale" },
+      "battery_soc": { "name": "Carica batteria" },
+      "battery_soh": { "name": "Salute batteria" },
+      "battery_voltage": { "name": "Tensione batteria" },
+      "inverter_battery_voltage": { "name": "Tensione batteria (inverter)" },
+      "battery_net_power": { "name": "Potenza netta batteria" },
+      "battery_charge_power": { "name": "Potenza carica batteria" },
+      "battery_discharge_power": { "name": "Potenza scarica batteria" },
+      "battery_charge_energy_today": { "name": "Energia caricata batteria oggi" },
+      "battery_discharge_energy_today": { "name": "Energia scaricata batteria oggi" },
+      "battery_charge_energy_total": { "name": "Energia caricata batteria totale" },
+      "battery_discharge_energy_total": { "name": "Energia scaricata batteria totale" },
+      "battery_current": { "name": "Corrente batteria" },
+      "bms_max_charge_current": { "name": "Corrente max carica BMS" },
+      "bms_max_discharge_current": { "name": "Corrente max scarica BMS" },
+      "bms_charge_voltage_ref": { "name": "Tensione riferimento carica BMS" },
+      "bms_discharge_cutoff_voltage": { "name": "Tensione cutoff scarica BMS" },
+      "battery_modules": { "name": "Moduli batteria" },
+      "battery_capacity": { "name": "Capacità batteria" },
+      "battery_cycles": { "name": "Cicli batteria" },
+      "bms_min_cell_voltage": { "name": "Tensione min cella BMS" },
+      "bms_max_cell_voltage": { "name": "Tensione max cella BMS" },
+      "bms_min_cell_temperature": { "name": "Temperatura min cella BMS" },
+      "bms_max_cell_temperature": { "name": "Temperatura max cella BMS" },
+      "grid_voltage": { "name": "Tensione rete" },
+      "grid_voltage_l2": { "name": "Tensione rete L2" },
+      "grid_voltage_l3": { "name": "Tensione rete L3" },
+      "grid_frequency": { "name": "Frequenza rete" },
+      "power_factor": { "name": "Fattore di potenza" },
+      "bus_1_voltage": { "name": "Tensione bus DC 1" },
+      "bus_2_voltage": { "name": "Tensione bus DC 2" },
+      "grid_net_power": { "name": "Potenza netta rete" },
+      "grid_import_power": { "name": "Potenza prelevata da rete" },
+      "grid_export_power": { "name": "Potenza immessa in rete" },
+      "grid_import_energy_today": { "name": "Energia prelevata da rete oggi" },
+      "grid_export_energy_today": { "name": "Energia immessa in rete oggi" },
+      "grid_import_energy_total": { "name": "Energia prelevata da rete totale" },
+      "grid_export_energy_total": { "name": "Energia immessa in rete totale" },
+      "inverter_power": { "name": "Potenza inverter" },
+      "ac_charge_power": { "name": "Potenza carica CA" },
+      "inverter_energy_today": { "name": "Energia inverter oggi" },
+      "ac_charge_energy_today": { "name": "Energia carica CA oggi" },
+      "inverter_energy_total": { "name": "Energia inverter totale" },
+      "ac_charge_energy_total": { "name": "Energia carica CA totale" },
+      "eps_voltage": { "name": "Tensione EPS" },
+      "eps_voltage_l2": { "name": "Tensione EPS L2" },
+      "eps_voltage_l3": { "name": "Tensione EPS L3" },
+      "eps_frequency": { "name": "Frequenza EPS" },
+      "eps_active_power": { "name": "Potenza attiva EPS" },
+      "eps_apparent_power": { "name": "Potenza apparente EPS" },
+      "eps_energy_today": { "name": "Energia EPS oggi" },
+      "eps_energy_total": { "name": "Energia EPS totale" },
+      "eps_l1_voltage": { "name": "Tensione EPS L1" },
+      "eps_l2_voltage": { "name": "Tensione EPS L2" },
+      "eps_l1_active_power": { "name": "Potenza attiva EPS L1" },
+      "eps_l2_active_power": { "name": "Potenza attiva EPS L2" },
+      "eps_l1_apparent_power": { "name": "Potenza apparente EPS L1" },
+      "eps_l2_apparent_power": { "name": "Potenza apparente EPS L2" },
+      "eps_l1_energy_today": { "name": "Energia EPS L1 oggi" },
+      "eps_l2_energy_today": { "name": "Energia EPS L2 oggi" },
+      "eps_l1_energy_total": { "name": "Energia EPS L1 totale" },
+      "eps_l2_energy_total": { "name": "Energia EPS L2 totale" },
+      "generator_voltage": { "name": "Tensione generatore" },
+      "generator_frequency": { "name": "Frequenza generatore" },
+      "generator_power": { "name": "Potenza generatore" },
+      "generator_energy_today": { "name": "Energia generatore oggi" },
+      "generator_energy_total": { "name": "Energia generatore totale" }
+    },
+    "binary_sensor": {
+      "ovf_load_derate": { "name": "Derating carico per sovrafrequenza" },
+      "drms": { "name": "DRMS abilitato" },
+      "lvrt": { "name": "Low voltage ride through" },
+      "anti_island": { "name": "Protezione anti-isola" },
+      "neutral_detect": { "name": "Rilevamento neutro" },
+      "grid_on_power_soft_start": { "name": "Soft start connessione rete" },
+      "seamless_eps_switching": { "name": "Commutazione EPS continua" },
+      "standby_mode": { "name": "Modalità standby" },
+      "iso_detection": { "name": "Controllo isolamento" },
+      "gfci_detection": { "name": "Protezione GFCI" },
+      "dci_detection": { "name": "Protezione DCI" },
+      "pv_grid_off": { "name": "FV off-grid abilitato" },
+      "micro_grid": { "name": "Micro-grid abilitato" }
+    },
+    "switch": {
+      "ac_charge": { "name": "Ricarica CA" },
+      "charge_priority": { "name": "Priorità ricarica batteria" },
+      "forced_discharge": { "name": "Scarica forzata" },
+      "eps_mode": { "name": "Modalità EPS / off-grid" },
+      "feed_in_grid": { "name": "Immissione in rete" },
+      "fast_zero_export": { "name": "Esportazione rapida a zero" }
+    },
+    "number": {
+      "system_charge_power_limit": { "name": "Limite potenza carica sistema" },
+      "system_discharge_power_limit": { "name": "Limite potenza scarica sistema" },
+      "ac_charge_power_limit": { "name": "Limite potenza ricarica CA" },
+      "ac_charge_soc_limit": { "name": "Limite SoC ricarica CA" },
+      "charge_priority_power_limit": { "name": "Limite potenza priorità ricarica" },
+      "charge_priority_soc_limit": { "name": "Limite SoC priorità ricarica" },
+      "forced_discharge_power_limit": { "name": "Limite potenza scarica forzata" },
+      "forced_discharge_soc_limit": { "name": "Limite SoC scarica forzata" },
+      "feed_in_grid_power_limit": { "name": "Limite potenza immissione in rete" },
+      "discharge_cutoff_soc": { "name": "SoC minimo scarica (EOD)" },
+      "eps_discharge_cutoff_soc": { "name": "SoC minimo scarica EPS" },
+      "ac_charge_start_soc": { "name": "SoC avvio ricarica CA" },
+      "ac_charge_end_soc": { "name": "SoC arresto ricarica CA" },
+      "ac_charge_start_voltage": { "name": "Tensione avvio ricarica CA" },
+      "ac_charge_end_voltage": { "name": "Tensione arresto ricarica CA" }
+    },
+    "text": {
+      "ac_charge_slot_1": { "name": "Fascia ricarica CA 1" },
+      "ac_charge_slot_2": { "name": "Fascia ricarica CA 2" },
+      "ac_charge_slot_3": { "name": "Fascia ricarica CA 3" },
+      "ac_first_slot_1": { "name": "Fascia CA prioritaria 1" },
+      "ac_first_slot_2": { "name": "Fascia CA prioritaria 2" },
+      "ac_first_slot_3": { "name": "Fascia CA prioritaria 3" },
+      "charge_priority_slot_1": { "name": "Fascia priorità ricarica 1" },
+      "charge_priority_slot_2": { "name": "Fascia priorità ricarica 2" },
+      "charge_priority_slot_3": { "name": "Fascia priorità ricarica 3" },
+      "forced_discharge_slot_1": { "name": "Fascia scarica forzata 1" },
+      "forced_discharge_slot_2": { "name": "Fascia scarica forzata 2" },
+      "forced_discharge_slot_3": { "name": "Fascia scarica forzata 3" }
+    },
+    "button": {
+      "sync_time": { "name": "Sincronizza orologio inverter" }
+    }
+  }
+}

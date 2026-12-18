@@ -1,0 +1,228 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to LuxPower Inverter",
+        "description": "Enter the local network details and serial numbers of your LuxPower datalogger and inverter.",
+        "data": {
+          "host": "Host / IP address",
+          "port": "TCP port",
+          "datalog": "Datalogger serial",
+          "serial": "Inverter serial",
+          "model": "Inverter model",
+          "heartbeats": "Reply to inverter heartbeats",
+          "scan_interval": "Polling interval (seconds)"
+        },
+        "data_description": {
+          "heartbeats": "Enable when disconnected from the LuxPower cloud; disable when cloud connection is active.",
+          "scan_interval": "Active polling interval in seconds (5 to 3600) in addition to local push updates."
+        }
+      },
+      "reconfigure": {
+        "title": "Reconfigure LuxPower Inverter",
+        "description": "Update connection details for your LuxPower inverter without losing entities or history.",
+        "data": {
+          "host": "Host / IP address",
+          "port": "TCP port",
+          "datalog": "Datalogger serial",
+          "serial": "Inverter serial",
+          "model": "Inverter model",
+          "heartbeats": "Reply to inverter heartbeats",
+          "scan_interval": "Polling interval (seconds)"
+        },
+        "data_description": {
+          "heartbeats": "Enable when disconnected from the LuxPower cloud; disable when cloud connection is active.",
+          "scan_interval": "Active polling interval in seconds (5 to 3600) in addition to local push updates."
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Unable to connect to the inverter datalogger.",
+      "timeout": "Timed out while waiting for a response from the inverter.",
+      "invalid_datalog": "Datalogger serial must be exactly 10 ASCII characters.",
+      "invalid_serial": "Inverter serial must be exactly 10 ASCII characters.",
+      "unknown": "Unexpected error while connecting to the inverter."
+    },
+    "abort": {
+      "already_configured": "This inverter is already configured.",
+      "reconfigure_successful": "Inverter configuration updated successfully."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "LuxPower Options",
+        "description": "Configure heartbeat behavior and active polling interval.",
+        "data": {
+          "heartbeats": "Reply to inverter heartbeats",
+          "scan_interval": "Polling interval (seconds)"
+        },
+        "data_description": {
+          "heartbeats": "Enable when disconnected from the LuxPower cloud; disable when cloud connection is active.",
+          "scan_interval": "Active polling interval in seconds (5 to 3600)."
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "update_failed": {
+      "message": "Failed to update inverter data: {error}"
+    },
+    "command_failed": {
+      "message": "Inverter command failed: {error}"
+    },
+    "invalid_time_slot": {
+      "message": "Invalid time slot {value}. Expected format HH:MM-HH:MM."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "inverter_status": { "name": "Inverter status" },
+      "fault_code": { "name": "Fault code" },
+      "warning_code": { "name": "Warning code" },
+      "total_runtime": { "name": "Total runtime" },
+      "inverter_temperature": { "name": "Inverter temperature" },
+      "radiator_1_temperature": { "name": "Radiator 1 temperature" },
+      "radiator_2_temperature": { "name": "Radiator 2 temperature" },
+      "battery_temperature": { "name": "Battery temperature" },
+      "pv_power": { "name": "PV power" },
+      "pv1_power": { "name": "PV string 1 power" },
+      "pv2_power": { "name": "PV string 2 power" },
+      "pv3_power": { "name": "PV string 3 power" },
+      "pv1_voltage": { "name": "PV string 1 voltage" },
+      "pv2_voltage": { "name": "PV string 2 voltage" },
+      "pv3_voltage": { "name": "PV string 3 voltage" },
+      "pv_energy_today": { "name": "PV energy today" },
+      "pv1_energy_today": { "name": "PV string 1 energy today" },
+      "pv2_energy_today": { "name": "PV string 2 energy today" },
+      "pv3_energy_today": { "name": "PV string 3 energy today" },
+      "pv_energy_total": { "name": "PV energy total" },
+      "pv1_energy_total": { "name": "PV string 1 energy total" },
+      "pv2_energy_total": { "name": "PV string 2 energy total" },
+      "pv3_energy_total": { "name": "PV string 3 energy total" },
+      "battery_soc": { "name": "Battery state of charge" },
+      "battery_soh": { "name": "Battery state of health" },
+      "battery_voltage": { "name": "Battery voltage" },
+      "inverter_battery_voltage": { "name": "Inverter battery voltage" },
+      "battery_net_power": { "name": "Battery net power" },
+      "battery_charge_power": { "name": "Battery charge power" },
+      "battery_discharge_power": { "name": "Battery discharge power" },
+      "battery_charge_energy_today": { "name": "Battery charge energy today" },
+      "battery_discharge_energy_today": { "name": "Battery discharge energy today" },
+      "battery_charge_energy_total": { "name": "Battery charge energy total" },
+      "battery_discharge_energy_total": { "name": "Battery discharge energy total" },
+      "battery_current": { "name": "Battery current" },
+      "bms_max_charge_current": { "name": "BMS max charge current" },
+      "bms_max_discharge_current": { "name": "BMS max discharge current" },
+      "bms_charge_voltage_ref": { "name": "BMS charge voltage reference" },
+      "bms_discharge_cutoff_voltage": { "name": "BMS discharge cutoff voltage" },
+      "battery_modules": { "name": "Battery modules" },
+      "battery_capacity": { "name": "Battery capacity" },
+      "battery_cycles": { "name": "Battery cycles" },
+      "bms_min_cell_voltage": { "name": "BMS min cell voltage" },
+      "bms_max_cell_voltage": { "name": "BMS max cell voltage" },
+      "bms_min_cell_temperature": { "name": "BMS min cell temperature" },
+      "bms_max_cell_temperature": { "name": "BMS max cell temperature" },
+      "grid_voltage": { "name": "Grid voltage" },
+      "grid_voltage_l2": { "name": "Grid voltage L2" },
+      "grid_voltage_l3": { "name": "Grid voltage L3" },
+      "grid_frequency": { "name": "Grid frequency" },
+      "power_factor": { "name": "Power factor" },
+      "bus_1_voltage": { "name": "DC bus 1 voltage" },
+      "bus_2_voltage": { "name": "DC bus 2 voltage" },
+      "grid_net_power": { "name": "Grid net power" },
+      "grid_import_power": { "name": "Grid import power" },
+      "grid_export_power": { "name": "Grid export power" },
+      "grid_import_energy_today": { "name": "Grid import energy today" },
+      "grid_export_energy_today": { "name": "Grid export energy today" },
+      "grid_import_energy_total": { "name": "Grid import energy total" },
+      "grid_export_energy_total": { "name": "Grid export energy total" },
+      "inverter_power": { "name": "Inverter power" },
+      "ac_charge_power": { "name": "AC charge power" },
+      "inverter_energy_today": { "name": "Inverter energy today" },
+      "ac_charge_energy_today": { "name": "AC charge energy today" },
+      "inverter_energy_total": { "name": "Inverter energy total" },
+      "ac_charge_energy_total": { "name": "AC charge energy total" },
+      "eps_voltage": { "name": "EPS voltage" },
+      "eps_voltage_l2": { "name": "EPS voltage L2" },
+      "eps_voltage_l3": { "name": "EPS voltage L3" },
+      "eps_frequency": { "name": "EPS frequency" },
+      "eps_active_power": { "name": "EPS active power" },
+      "eps_apparent_power": { "name": "EPS apparent power" },
+      "eps_energy_today": { "name": "EPS energy today" },
+      "eps_energy_total": { "name": "EPS energy total" },
+      "eps_l1_voltage": { "name": "EPS L1 voltage" },
+      "eps_l2_voltage": { "name": "EPS L2 voltage" },
+      "eps_l1_active_power": { "name": "EPS L1 active power" },
+      "eps_l2_active_power": { "name": "EPS L2 active power" },
+      "eps_l1_apparent_power": { "name": "EPS L1 apparent power" },
+      "eps_l2_apparent_power": { "name": "EPS L2 apparent power" },
+      "eps_l1_energy_today": { "name": "EPS L1 energy today" },
+      "eps_l2_energy_today": { "name": "EPS L2 energy today" },
+      "eps_l1_energy_total": { "name": "EPS L1 energy total" },
+      "eps_l2_energy_total": { "name": "EPS L2 energy total" },
+      "generator_voltage": { "name": "Generator voltage" },
+      "generator_frequency": { "name": "Generator frequency" },
+      "generator_power": { "name": "Generator power" },
+      "generator_energy_today": { "name": "Generator energy today" },
+      "generator_energy_total": { "name": "Generator energy total" }
+    },
+    "binary_sensor": {
+      "ovf_load_derate": { "name": "Overfrequency load derating" },
+      "drms": { "name": "DRMS enabled" },
+      "lvrt": { "name": "Low voltage ride through" },
+      "anti_island": { "name": "Anti-islanding protection" },
+      "neutral_detect": { "name": "Neutral detection" },
+      "grid_on_power_soft_start": { "name": "Grid-on power soft start" },
+      "seamless_eps_switching": { "name": "Seamless EPS switching" },
+      "standby_mode": { "name": "Standby mode" },
+      "iso_detection": { "name": "Insulation detection" },
+      "gfci_detection": { "name": "GFCI protection" },
+      "dci_detection": { "name": "DCI protection" },
+      "pv_grid_off": { "name": "PV off-grid enabled" },
+      "micro_grid": { "name": "Micro-grid enabled" }
+    },
+    "switch": {
+      "ac_charge": { "name": "AC charge" },
+      "charge_priority": { "name": "Charge priority" },
+      "forced_discharge": { "name": "Forced discharge" },
+      "eps_mode": { "name": "EPS off-grid mode" },
+      "feed_in_grid": { "name": "Feed-in grid" },
+      "fast_zero_export": { "name": "Fast zero export" }
+    },
+    "number": {
+      "system_charge_power_limit": { "name": "System charge power limit" },
+      "system_discharge_power_limit": { "name": "System discharge power limit" },
+      "ac_charge_power_limit": { "name": "AC charge power limit" },
+      "ac_charge_soc_limit": { "name": "AC charge SoC limit" },
+      "charge_priority_power_limit": { "name": "Charge priority power limit" },
+      "charge_priority_soc_limit": { "name": "Charge priority SoC limit" },
+      "forced_discharge_power_limit": { "name": "Forced discharge power limit" },
+      "forced_discharge_soc_limit": { "name": "Forced discharge SoC limit" },
+      "feed_in_grid_power_limit": { "name": "Feed-in grid power limit" },
+      "discharge_cutoff_soc": { "name": "Discharge cutoff SoC" },
+      "eps_discharge_cutoff_soc": { "name": "EPS discharge cutoff SoC" },
+      "ac_charge_start_soc": { "name": "AC charge start SoC" },
+      "ac_charge_end_soc": { "name": "AC charge end SoC" },
+      "ac_charge_start_voltage": { "name": "AC charge start voltage" },
+      "ac_charge_end_voltage": { "name": "AC charge end voltage" }
+    },
+    "text": {
+      "ac_charge_slot_1": { "name": "AC charge time slot 1" },
+      "ac_charge_slot_2": { "name": "AC charge time slot 2" },
+      "ac_charge_slot_3": { "name": "AC charge time slot 3" },
+      "ac_first_slot_1": { "name": "AC first time slot 1" },
+      "ac_first_slot_2": { "name": "AC first time slot 2" },
+      "ac_first_slot_3": { "name": "AC first time slot 3" },
+      "charge_priority_slot_1": { "name": "Charge priority time slot 1" },
+      "charge_priority_slot_2": { "name": "Charge priority time slot 2" },
+      "charge_priority_slot_3": { "name": "Charge priority time slot 3" },
+      "forced_discharge_slot_1": { "name": "Forced discharge time slot 1" },
+      "forced_discharge_slot_2": { "name": "Forced discharge time slot 2" },
+      "forced_discharge_slot_3": { "name": "Forced discharge time slot 3" }
+    },
+    "button": {
+      "sync_time": { "name": "Sync inverter clock" }
+    }
+  }
+}

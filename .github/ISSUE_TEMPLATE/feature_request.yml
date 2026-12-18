@@ -1,0 +1,17 @@
+name: Feature request
+description: Suggest a feature or new inverter model profile
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: input
+    id: model
+    attributes:
+      label: Inverter model (if applicable)
+      placeholder: "LXP 6K Hybrid"
+  - type: textarea
+    id: description
+    attributes:
+      label: Feature description
+      description: Describe the feature, entity, or model support you would like to add.
+    validations:
+      required: true
