@@ -29,7 +29,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.typing import StateType
 
 from . import LuxPowerConfigEntry
-from .coordinator import LuxPowerCoordinator
+from .coordinator import LuxPowerTelemetryCoordinator
 from .entity import LuxPowerEntity
 
 
@@ -833,23 +833,23 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up LuxPower sensor entities based on model capabilities."""
-    coordinator = entry.runtime_data
-    caps = coordinator.model.capabilities
+    hub = entry.runtime_data
+    caps = hub.model.capabilities
     async_add_entities(
-        LuxPowerSensorEntity(coordinator, description)
+        LuxPowerSensorEntity(hub.telemetry, description)
         for description in SENSOR_DESCRIPTIONS
         if description.supported_fn(caps)
     )
 
 
-class LuxPowerSensorEntity(LuxPowerEntity, SensorEntity):
+class LuxPowerSensorEntity(LuxPowerEntity[LuxPowerTelemetryCoordinator], SensorEntity):
     """Representation of a LuxPower inverter sensor."""
 
     entity_description: LuxPowerSensorEntityDescription
 
     def __init__(
         self,
-        coordinator: LuxPowerCoordinator,
+        coordinator: LuxPowerTelemetryCoordinator,
         description: LuxPowerSensorEntityDescription,
     ) -> None:
         super().__init__(coordinator, description.key)
@@ -859,4 +859,4 @@ class LuxPowerSensorEntity(LuxPowerEntity, SensorEntity):
     @override
     def native_value(self) -> StateType:
         """Return the current sensor value."""
-        return self.entity_description.value_fn(self.coordinator.data.inputs)
+        return self.entity_description.value_fn(self.coordinator.data)

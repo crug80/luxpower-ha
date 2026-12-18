@@ -12,7 +12,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import LuxPowerConfigEntry
-from .coordinator import LuxPowerCoordinator
+from .coordinator import LuxPowerHoldingsCoordinator
 from .entity import LuxPowerEntity
 
 
@@ -82,21 +82,21 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up LuxPower switch entities."""
-    coordinator = entry.runtime_data
+    coordinator = entry.runtime_data.holdings
     async_add_entities(
         LuxPowerSwitchEntity(coordinator, description)
         for description in SWITCH_DESCRIPTIONS
     )
 
 
-class LuxPowerSwitchEntity(LuxPowerEntity, SwitchEntity):
+class LuxPowerSwitchEntity(LuxPowerEntity[LuxPowerHoldingsCoordinator], SwitchEntity):
     """Representation of a LuxPower inverter switch."""
 
     entity_description: LuxPowerSwitchEntityDescription
 
     def __init__(
         self,
-        coordinator: LuxPowerCoordinator,
+        coordinator: LuxPowerHoldingsCoordinator,
         description: LuxPowerSwitchEntityDescription,
     ) -> None:
         super().__init__(coordinator, description.key)
@@ -106,7 +106,7 @@ class LuxPowerSwitchEntity(LuxPowerEntity, SwitchEntity):
     @override
     def is_on(self) -> bool | None:
         """Return whether the switch is enabled."""
-        return self.entity_description.is_on_fn(self.coordinator.data.holdings)
+        return self.entity_description.is_on_fn(self.coordinator.data)
 
     @override
     async def async_turn_on(self, **kwargs: Any) -> None:

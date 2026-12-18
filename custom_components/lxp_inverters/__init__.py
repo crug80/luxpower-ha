@@ -15,9 +15,9 @@ from .const import (
     DEFAULT_SCAN_INTERVAL,
     PLATFORMS,
 )
-from .coordinator import LuxPowerCoordinator
+from .coordinator import LuxPowerHub
 
-type LuxPowerConfigEntry = ConfigEntry[LuxPowerCoordinator]
+type LuxPowerConfigEntry = ConfigEntry[LuxPowerHub]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: LuxPowerConfigEntry) -> bool:
@@ -34,7 +34,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: LuxPowerConfigEntry) -> 
         )
     )
 
-    coordinator = LuxPowerCoordinator(
+    hub = LuxPowerHub(
         hass,
         host=str(entry.data[CONF_HOST]),
         port=int(entry.data.get(CONF_PORT, DEFAULT_PORT)),
@@ -44,9 +44,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: LuxPowerConfigEntry) -> 
         heartbeats=heartbeats,
         scan_interval=scan_interval,
     )
-    await coordinator.async_config_entry_first_refresh()
+    try:
+        await hub.telemetry.async_config_entry_first_refresh()
+        await hub.holdings.async_config_entry_first_refresh()
+    except Exception:
+        await hub.async_shutdown()
+        raise
 
-    entry.runtime_data = coordinator
+    entry.runtime_data = hub
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

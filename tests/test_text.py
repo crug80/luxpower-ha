@@ -7,7 +7,6 @@ import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.lxp_inverters.const import DOMAIN
-from custom_components.lxp_inverters.coordinator import LuxPowerData
 from custom_components.lxp_inverters.text import TEXT_DESCRIPTIONS
 from homeassistant.components.text import (
     ATTR_VALUE,
@@ -72,9 +71,7 @@ async def test_text_time_slots_read_write_and_validation(
         await entity_obj.async_set_value("25:00-06:00")
 
     # Empty holdings -> unknown
-    coordinator = mock_config_entry.runtime_data
-    coordinator.async_set_updated_data(
-        LuxPowerData(inputs=coordinator.data.inputs, holdings=HoldingState({}))
-    )
+    holdings = mock_config_entry.runtime_data.holdings
+    holdings.async_set_updated_data(HoldingState({}))
     await hass.async_block_till_done()
     assert hass.states.get(slot1_id).state == STATE_UNKNOWN  # type: ignore[union-attr]

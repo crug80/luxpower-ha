@@ -43,9 +43,10 @@ Use **Reconfigure** on the integration card to update connection details without
 
 ## Polling & Push Updates
 
-The integration combines:
-- **Real-time local push**: incoming inverter packets and holding updates refresh Home Assistant immediately.
-- **Configurable active polling**: polls all model-supported input and holding banks on `scan_interval` so dashboards stay fresh even when passive pushes are infrequent.
+The integration uses two independent coordinators sharing a single TCP connection:
+- **Real-time local push**: incoming telemetry packets and holding register updates refresh Home Assistant immediately.
+- **Fallback telemetry polling**: actively polls input register banks after `scan_interval` (default `30` seconds) without incoming telemetry pushes.
+- **Periodic holding register sync**: refreshes all holding register banks every 5 minutes independently of telemetry pushes (partial pushes and write commands never delay the next full sync), plus an immediate full refresh of both coordinators after TCP reconnection.
 
 ## Supported Platforms & Entities
 

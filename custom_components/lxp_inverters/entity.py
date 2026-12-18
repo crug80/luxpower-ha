@@ -4,21 +4,24 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
-from .coordinator import LuxPowerCoordinator
+from .coordinator import LuxPowerHoldingsCoordinator, LuxPowerTelemetryCoordinator
 
 
-class LuxPowerEntity(CoordinatorEntity[LuxPowerCoordinator]):
+class LuxPowerEntity[
+    CoordinatorT: LuxPowerTelemetryCoordinator | LuxPowerHoldingsCoordinator
+](CoordinatorEntity[CoordinatorT]):
     """Shared base entity linking all platforms to one LuxPower inverter device."""
 
     _attr_has_entity_name = True
 
-    def __init__(self, coordinator: LuxPowerCoordinator, key: str) -> None:
+    def __init__(self, coordinator: CoordinatorT, key: str) -> None:
         super().__init__(coordinator)
-        self._attr_unique_id = f"{coordinator.serial}_{key}"
+        hub = coordinator.hub
+        self._attr_unique_id = f"{hub.serial}_{key}"
         self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, coordinator.serial)},
+            identifiers={(DOMAIN, hub.serial)},
             manufacturer="LuxPower",
-            model=coordinator.model.display_name,
-            name=f"{coordinator.model.display_name} ({coordinator.serial})",
-            serial_number=coordinator.serial,
+            model=hub.model.display_name,
+            name=f"{hub.model.display_name} ({hub.serial})",
+            serial_number=hub.serial,
         )

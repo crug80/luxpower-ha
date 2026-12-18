@@ -13,7 +13,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import LuxPowerConfigEntry
 from .const import DOMAIN
-from .coordinator import LuxPowerCoordinator
+from .coordinator import LuxPowerHoldingsCoordinator
 from .entity import LuxPowerEntity
 
 TIME_SLOT_PATTERN = r"^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$"
@@ -52,21 +52,21 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up LuxPower time-slot text entities."""
-    coordinator = entry.runtime_data
+    coordinator = entry.runtime_data.holdings
     async_add_entities(
         LuxPowerTimeSlotEntity(coordinator, description)
         for description in TEXT_DESCRIPTIONS
     )
 
 
-class LuxPowerTimeSlotEntity(LuxPowerEntity, TextEntity):
+class LuxPowerTimeSlotEntity(LuxPowerEntity[LuxPowerHoldingsCoordinator], TextEntity):
     """Representation of a LuxPower schedule time slot."""
 
     entity_description: LuxPowerTimeSlotDescription
 
     def __init__(
         self,
-        coordinator: LuxPowerCoordinator,
+        coordinator: LuxPowerHoldingsCoordinator,
         description: LuxPowerTimeSlotDescription,
     ) -> None:
         super().__init__(coordinator, description.key)
@@ -76,7 +76,7 @@ class LuxPowerTimeSlotEntity(LuxPowerEntity, TextEntity):
     @override
     def native_value(self) -> str | None:
         """Return the current HH:MM-HH:MM time slot."""
-        slot = self.coordinator.data.holdings.get_time_slot(
+        slot = self.coordinator.data.get_time_slot(
             self.entity_description.slot_type,
             self.entity_description.slot_index,
         )

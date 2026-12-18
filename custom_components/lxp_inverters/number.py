@@ -16,7 +16,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import LuxPowerConfigEntry
-from .coordinator import LuxPowerCoordinator
+from .coordinator import LuxPowerHoldingsCoordinator
 from .entity import LuxPowerEntity
 
 
@@ -207,21 +207,21 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up LuxPower number entities."""
-    coordinator = entry.runtime_data
+    coordinator = entry.runtime_data.holdings
     async_add_entities(
         LuxPowerNumberEntity(coordinator, description)
         for description in NUMBER_DESCRIPTIONS
     )
 
 
-class LuxPowerNumberEntity(LuxPowerEntity, NumberEntity):
+class LuxPowerNumberEntity(LuxPowerEntity[LuxPowerHoldingsCoordinator], NumberEntity):
     """Representation of a LuxPower inverter numeric setting."""
 
     entity_description: LuxPowerNumberEntityDescription
 
     def __init__(
         self,
-        coordinator: LuxPowerCoordinator,
+        coordinator: LuxPowerHoldingsCoordinator,
         description: LuxPowerNumberEntityDescription,
     ) -> None:
         super().__init__(coordinator, description.key)
@@ -231,7 +231,7 @@ class LuxPowerNumberEntity(LuxPowerEntity, NumberEntity):
     @override
     def native_value(self) -> float | None:
         """Return the current setting value."""
-        raw = self.coordinator.data.holdings.get(self.entity_description.register)
+        raw = self.coordinator.data.get(self.entity_description.register)
         if raw is None:
             return None
         return raw / self.entity_description.scale
