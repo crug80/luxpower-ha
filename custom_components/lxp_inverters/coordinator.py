@@ -68,6 +68,7 @@ class LuxPowerCoordinator(DataUpdateCoordinator[LuxPowerData]):
             serial=serial,
             model=self.model,
             heartbeats=heartbeats,
+            connect_timeout=CONNECT_TIMEOUT,
             command_timeout=CONNECT_TIMEOUT,
             on_input_data=self._handle_input_push,
             on_holding_update=self._handle_holding_push,

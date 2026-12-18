@@ -120,6 +120,7 @@ async def _async_validate_connection(user_input: dict[str, Any]) -> None:
         serial=str(user_input[CONF_SERIAL]),
         model=str(user_input[CONF_MODEL]),
         heartbeats=bool(user_input[CONF_HEARTBEATS]),
+        connect_timeout=CONNECT_TIMEOUT,
         command_timeout=CONNECT_TIMEOUT,
         read_timeout=CONNECT_TIMEOUT,
     )
