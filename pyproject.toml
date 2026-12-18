@@ -6,7 +6,7 @@ readme = "README.md"
 requires-python = ">=3.14.2"
 license = "MIT"
 dependencies = [
-  "pyluxpower==0.1.0",
+  "pyluxpower==0.2.0",
 ]
 
 [dependency-groups]
