@@ -19,11 +19,18 @@ from pyluxpower import (
     get_inverter_model,
 )
 
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .const import CONNECT_TIMEOUT, DEFAULT_HOLDINGS_SCAN_INTERVAL, DOMAIN
+from .const import (
+    CONNECT_TIMEOUT,
+    DEFAULT_HOLDINGS_SCAN_INTERVAL,
+    DOMAIN,
+    RECONNECT_BACKOFF_INITIAL,
+    RECONNECT_BACKOFF_MAX,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -51,6 +58,8 @@ class LuxPowerHub:
         self.serial = serial
         self.model: BaseInverterModel = get_inverter_model(model_id)
         self._has_connected = False
+        self._reconnect_attempts = 0
+        self._unsub_reconnect: CALLBACK_TYPE | None = None
         self.client = LuxPowerClient(
             host=host,
             port=port,
@@ -99,10 +108,46 @@ class LuxPowerHub:
                 coordinator.async_set_update_error(err)
 
     @callback
+    def cancel_reconnect_timer(self) -> None:
+        """Cancel any pending scheduled reconnect attempt."""
+        if self._unsub_reconnect is not None:
+            self._unsub_reconnect()
+            self._unsub_reconnect = None
+
+    @callback
+    def reset_reconnect_backoff(self) -> None:
+        """Reset reconnect backoff state after successful communication."""
+        self._reconnect_attempts = 0
+        self.cancel_reconnect_timer()
+
+    def _next_backoff_delay(self) -> int:
+        self._reconnect_attempts += 1
+        exponent = min(self._reconnect_attempts - 1, 10)
+        return min(RECONNECT_BACKOFF_INITIAL << exponent, RECONNECT_BACKOFF_MAX)
+
+    @callback
+    def _handle_reconnect_timer(self, _now: datetime) -> None:
+        self._unsub_reconnect = None
+        self.hass.async_create_task(self.telemetry.async_refresh())
+
+    @callback
+    def _schedule_initial_reconnect(self) -> None:
+        if self._unsub_reconnect is not None:
+            return
+        delay = self._next_backoff_delay()
+        _LOGGER.debug("Scheduling reconnect for inverter %s in %ss", self.serial, delay)
+        self._unsub_reconnect = async_call_later(
+            self.hass,
+            delay,
+            self._handle_reconnect_timer,
+        )
+
+    @callback
     def _handle_disconnect(self, exc: Exception | None) -> None:
         _LOGGER.debug("Inverter %s disconnected: %s", self.serial, exc)
         err = exc or LuxPowerConnectionError("Disconnected from inverter")
         self._mark_coordinators_unavailable(err)
+        self._schedule_initial_reconnect()
 
     async def async_ensure_connected(self) -> bool:
         """Ensure the shared TCP client is connected; return True if reconnected."""
@@ -133,10 +178,18 @@ class LuxPowerHub:
     ) -> NoReturn:
         """Handle a polling error and raise a translated UpdateFailed."""
         await self.async_handle_transport_error(err, exclude=source)
+        retry_after: float | None = None
+        if (
+            source is self.telemetry
+            and self._has_connected
+            and isinstance(err, LuxPowerConnectionError | LuxPowerTimeoutError)
+        ):
+            retry_after = float(self._next_backoff_delay())
         raise UpdateFailed(
             translation_domain=DOMAIN,
             translation_key="update_failed",
             translation_placeholders={"error": str(err)},
+            retry_after=retry_after,
         ) from err
 
     @callback
@@ -154,6 +207,7 @@ class LuxPowerHub:
 
     async def async_shutdown(self) -> None:
         """Shut down both coordinators and close the shared TCP client."""
+        self.cancel_reconnect_timer()
         await self.telemetry.async_shutdown()
         await self.holdings.async_shutdown()
         await self.client.disconnect()
@@ -188,12 +242,14 @@ class LuxPowerTelemetryCoordinator(DataUpdateCoordinator[InputData]):
 
     @override
     async def _async_update_data(self) -> InputData:
+        self.hub.cancel_reconnect_timer()
         try:
             reconnected = await self.hub.async_ensure_connected()
             inputs = await self.hub.client.poll_inputs()
         except LuxPowerError as err:
             await self.hub.async_handle_poll_error(err, source=self)
 
+        self.hub.reset_reconnect_backoff()
         self._last_polled_inputs = inputs
         if reconnected:
             self.hub.schedule_reconnect_refresh(exclude=self)
@@ -245,6 +301,7 @@ class LuxPowerHoldingsCoordinator(DataUpdateCoordinator[HoldingState]):
         except LuxPowerError as err:
             await self.hub.async_handle_poll_error(err, source=self)
 
+        self.hub.reset_reconnect_backoff()
         if reconnected:
             self.hub.schedule_reconnect_refresh(exclude=self)
         return HoldingState(dict(holdings.registers))

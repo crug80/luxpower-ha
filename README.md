@@ -47,6 +47,7 @@ The integration uses two independent coordinators sharing a single TCP connectio
 - **Real-time local push**: incoming telemetry packets and holding register updates refresh Home Assistant immediately.
 - **Fallback telemetry polling**: actively polls input register banks after `scan_interval` (default `30` seconds) without incoming telemetry pushes.
 - **Periodic holding register sync**: refreshes all holding register banks every 5 minutes independently of telemetry pushes (partial pushes and write commands never delay the next full sync), plus an immediate full refresh of both coordinators after TCP reconnection.
+- **Progressive reconnect backoff**: after an unexpected TCP disconnect, the first reconnect attempt is scheduled after `10` seconds and backs off exponentially up to `5` minutes (`10 → 20 → 40 → 80 → 160 → 300 s`) until communication recovers.
 
 ## Supported Platforms & Entities
 

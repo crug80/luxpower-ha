@@ -28,6 +28,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.util import dt as dt_util
 from tests.conftest import (
+    TEST_CONFIG_DATA,
     TEST_DATALOG,
     TEST_HOST,
     TEST_MODEL,
@@ -445,3 +446,131 @@ async def test_command_reconnect_does_not_publish_stale_holdings(
         unsub()
         await hass.config_entries.async_unload(mock_config_entry.entry_id)
         await hass.async_block_till_done()
+
+
+async def test_disconnect_schedules_initial_reconnect_and_recovers(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+) -> None:
+    """Unexpected disconnect retries after 10s even with a long scan_interval."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title=f"LXP 6K Hybrid ({TEST_SERIAL})",
+        data={**TEST_CONFIG_DATA, "scan_interval": 300},
+        unique_id=TEST_SERIAL,
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    hub = entry.runtime_data
+    on_disconnect = mock_client.init_kwargs["on_disconnect"]
+
+    try:
+        mock_client.connected = False
+        mock_client.connect.reset_mock()
+        mock_client.poll_inputs.reset_mock()
+        mock_client.read_all_holdings.reset_mock()
+
+        on_disconnect(LuxPowerConnectionError("dropped"))
+        first_unsub = hub._unsub_reconnect
+        assert first_unsub is not None
+        assert hub._reconnect_attempts == 1
+
+        # Second disconnect while timer is pending is idempotent
+        on_disconnect(LuxPowerConnectionError("dropped again"))
+        assert hub._unsub_reconnect is first_unsub
+        assert hub._reconnect_attempts == 1
+
+        # Advance 10s -> initial reconnect fires well before 300s scan_interval
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=10))
+        await hass.async_block_till_done()
+
+        assert mock_client.connect.await_count == 1
+        assert mock_client.poll_inputs.await_count == 1
+        assert mock_client.read_all_holdings.await_count == 1
+        assert hub.telemetry.last_update_success is True
+        assert hub.holdings.last_update_success is True
+        assert hub._reconnect_attempts == 0
+        assert hub._unsub_reconnect is None
+    finally:
+        await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+
+async def test_reconnect_exponential_backoff_and_reset(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+) -> None:
+    """Telemetry transport failures apply exponential backoff capped at 300s."""
+    hub = _create_hub(hass)
+    try:
+        # Initial setup failure leaves retry_after to HA SETUP_RETRY
+        mock_client.connected = False
+        mock_client.connect.side_effect = LuxPowerConnectionError("unreachable")
+        with pytest.raises(UpdateFailed) as exc_info:
+            await hub.telemetry._async_update_data()
+        assert exc_info.value.retry_after is None
+
+        # Restore connection for initial successful poll
+        async def _connect() -> None:
+            mock_client.connected = True
+
+        mock_client.connect.side_effect = _connect
+        await hub.telemetry._async_update_data()
+        assert hub._has_connected is True
+        assert hub._reconnect_attempts == 0
+
+        # Consecutive transport failures scale 10 -> 20 -> 40 -> 80 -> 160 -> 300 -> 300
+        mock_client.poll_inputs.side_effect = LuxPowerTimeoutError("timeout")
+        delays: list[float | None] = []
+        for _ in range(7):
+            with pytest.raises(UpdateFailed) as exc_info:
+                await hub.telemetry._async_update_data()
+            delays.append(exc_info.value.retry_after)
+        assert delays == [10.0, 20.0, 40.0, 80.0, 160.0, 300.0, 300.0]
+
+        # Holdings transport failure does NOT set retry_after or alter telemetry backoff
+        mock_client.read_all_holdings.side_effect = LuxPowerConnectionError("reset")
+        with pytest.raises(UpdateFailed) as exc_info:
+            await hub.holdings._async_update_data()
+        assert exc_info.value.retry_after is None
+        assert hub._reconnect_attempts == 7
+
+        # Command error on telemetry does NOT set retry_after
+        mock_client.poll_inputs.side_effect = LuxPowerCommandError("bad frame")
+        with pytest.raises(UpdateFailed) as exc_info:
+            await hub.telemetry._async_update_data()
+        assert exc_info.value.retry_after is None
+
+        # Successful poll resets backoff so the next transport error starts at 10s
+        mock_client.poll_inputs.side_effect = None
+        await hub.telemetry._async_update_data()
+        assert hub._reconnect_attempts == 0
+
+        mock_client.poll_inputs.side_effect = LuxPowerConnectionError("dropped")
+        with pytest.raises(UpdateFailed) as exc_info:
+            await hub.telemetry._async_update_data()
+        assert exc_info.value.retry_after == 10.0
+    finally:
+        await hub.async_shutdown()
+
+
+async def test_shutdown_cancels_pending_reconnect_timer(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+) -> None:
+    """Shutting down the hub cancels any pending reconnect timer."""
+    hub = _create_hub(hass)
+    mock_client.connected = False
+    mock_client.connect.reset_mock()
+
+    hub._handle_disconnect(LuxPowerConnectionError("dropped"))
+    assert hub._unsub_reconnect is not None
+
+    await hub.async_shutdown()
+    assert hub._unsub_reconnect is None
+
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=15))
+    await hass.async_block_till_done()
+    mock_client.connect.assert_not_awaited()
