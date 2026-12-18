@@ -1552,7 +1552,7 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "pyluxpower", specifier = "==0.3.0" }]
+requires-dist = [{ name = "pyluxpower", specifier = "==0.3.1" }]
 
 [package.metadata.requires-dev]
 dev = [
@@ -2191,11 +2191,11 @@ crypto = [
 
 [[package]]
 name = "pyluxpower"
-version = "0.3.0"
+version = "0.3.1"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/cb/16/21b3c599330ff56b16c33540d41de29df83458a1dfef8033e3ed380eef08/pyluxpower-0.3.0.tar.gz", hash = "sha256:f7a2e5273cce885058c994b67198c41adeeb44fafd93e578138e9d4811e2cf0c", size = 70052, upload-time = "2026-12-18T22:04:38.175Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/6a/64/96b5ac496d9fce76234254b595a1f1bc24bfc77755e7ff88c19abf8b6735/pyluxpower-0.3.1.tar.gz", hash = "sha256:04e60465e2d68f17f0ba7d7369fe3408f7c4a32c0a3f1c4be670a4daa537ed78", size = 70764, upload-time = "2026-12-18T22:48:47.615Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/9a/2e/a768914514a12f5a7dc5fa83e5e97454d4d90b7d9eb9b01dbd13ce14d7ad/pyluxpower-0.3.0-py3-none-any.whl", hash = "sha256:344c4181e0a0afc071f068f63b1ca0fb57ce578b9c4b7618f07bb72420cea55b", size = 24894, upload-time = "2026-12-18T22:04:37.048Z" },
+    { url = "https://files.pythonhosted.org/packages/1f/1c/6b6fb101b781ad16fb40232ef64f5dab89c5912bac2f71a6f4f9f2c8d7ff/pyluxpower-0.3.1-py3-none-any.whl", hash = "sha256:e6cb055086eccdc8d318b286d553a97eab1b949e7a5eaff687ff3d1bd5547a94", size = 25167, upload-time = "2026-12-18T22:48:46.481Z" },
 ]
 
 [[package]]
