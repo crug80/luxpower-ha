@@ -197,8 +197,15 @@ def make_mock_client(
     client.model = get_inverter_model(model_id)
     client.inputs = inputs
     client.holdings = holdings
-    client.connect = AsyncMock()
-    client.disconnect = AsyncMock()
+
+    async def _connect() -> None:
+        client.connected = True
+
+    async def _disconnect() -> None:
+        client.connected = False
+
+    client.connect = AsyncMock(side_effect=_connect)
+    client.disconnect = AsyncMock(side_effect=_disconnect)
     client.poll_inputs = AsyncMock(return_value=inputs)
     client.read_all_holdings = AsyncMock(return_value=holdings)
     client.set_ac_charge = AsyncMock(return_value=128)

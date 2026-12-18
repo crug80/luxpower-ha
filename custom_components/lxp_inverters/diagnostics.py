@@ -17,22 +17,22 @@ async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: LuxPowerConfigEntry
 ) -> dict[str, Any]:
     """Return diagnostics for a config entry with sensitive fields redacted."""
-    coordinator = entry.runtime_data
+    hub = entry.runtime_data
     return {
         "entry": {
             "data": async_redact_data(dict(entry.data), TO_REDACT),
             "options": dict(entry.options),
         },
         "model": {
-            "model_id": coordinator.model.model_id,
-            "display_name": coordinator.model.display_name,
-            "capabilities": asdict(coordinator.model.capabilities),
+            "model_id": hub.model.model_id,
+            "display_name": hub.model.display_name,
+            "capabilities": asdict(hub.model.capabilities),
         },
         "data": {
-            "inputs": asdict(coordinator.data.inputs),
+            "inputs": asdict(hub.telemetry.data),
             "holding_registers": {
                 str(reg): val
-                for reg, val in sorted(coordinator.data.holdings.registers.items())
+                for reg, val in sorted(hub.holdings.data.registers.items())
             },
         },
     }

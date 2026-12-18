@@ -9,7 +9,6 @@ from custom_components.lxp_inverters.binary_sensor import (
     BINARY_SENSOR_DESCRIPTIONS,
 )
 from custom_components.lxp_inverters.const import DOMAIN
-from custom_components.lxp_inverters.coordinator import LuxPowerData
 from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
@@ -58,10 +57,8 @@ async def test_binary_sensors_disabled_by_default_and_values(
         assert state.state == STATE_ON
 
     # When holding registers are empty, binary sensors return None (unknown)
-    coordinator = mock_config_entry.runtime_data
-    coordinator.async_set_updated_data(
-        LuxPowerData(inputs=coordinator.data.inputs, holdings=HoldingState({}))
-    )
+    holdings = mock_config_entry.runtime_data.holdings
+    holdings.async_set_updated_data(HoldingState({}))
     await hass.async_block_till_done()
 
     first_id = entity_registry.async_get_entity_id(
@@ -73,15 +70,12 @@ async def test_binary_sensors_disabled_by_default_and_values(
     assert state.state == STATE_UNKNOWN
 
     # Also test OFF state
-    coordinator.async_set_updated_data(
-        LuxPowerData(
-            inputs=coordinator.data.inputs,
-            holdings=HoldingState(
-                {
-                    int(HoldRegister.FUNC_ENABLE_1): 0,
-                    int(HoldRegister.FUNC_ENABLE_2): 0,
-                }
-            ),
+    holdings.async_set_updated_data(
+        HoldingState(
+            {
+                int(HoldRegister.FUNC_ENABLE_1): 0,
+                int(HoldRegister.FUNC_ENABLE_2): 0,
+            }
         )
     )
     await hass.async_block_till_done()

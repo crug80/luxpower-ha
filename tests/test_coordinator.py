@@ -1,15 +1,26 @@
-"""Tests for LuxPowerCoordinator."""
+"""Tests for LuxPowerHub and split telemetry/holdings coordinators."""
 
-from datetime import datetime
-from unittest.mock import MagicMock
+from dataclasses import replace
+from datetime import datetime, timedelta
+from unittest.mock import MagicMock, patch
 
-from pyluxpower import HoldRegister, LuxPowerCommandError, TimeSlot, TimeSlotType
+from pyluxpower import (
+    HoldRegister,
+    LuxPowerCommandError,
+    LuxPowerConnectionError,
+    LuxPowerTimeoutError,
+    TimeSlot,
+    TimeSlotType,
+)
 import pytest
+from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 
-from custom_components.lxp_inverters.coordinator import LuxPowerCoordinator
+from custom_components.lxp_inverters.const import DEFAULT_HOLDINGS_SCAN_INTERVAL
+from custom_components.lxp_inverters.coordinator import LuxPowerHub
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.update_coordinator import UpdateFailed
+from homeassistant.util import dt as dt_util
 from tests.conftest import (
     TEST_DATALOG,
     TEST_HOST,
@@ -20,100 +31,239 @@ from tests.conftest import (
 )
 
 
-async def test_coordinator_polling_and_push_callbacks(
+def _create_hub(hass: HomeAssistant) -> LuxPowerHub:
+    return LuxPowerHub(
+        hass,
+        host=TEST_HOST,
+        port=TEST_PORT,
+        datalog=TEST_DATALOG,
+        serial=TEST_SERIAL,
+        model_id=TEST_MODEL,
+        heartbeats=True,
+        scan_interval=30,
+    )
+
+
+async def test_telemetry_pushes_do_not_starve_holdings_polling(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_client: MagicMock,
+) -> None:
+    """Frequent telemetry pushes reset input fallback polling but not holdings poll."""
+    mock_config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    hub = mock_config_entry.runtime_data
+    assert hub.telemetry.update_interval == timedelta(seconds=30)
+    assert hub.holdings.update_interval == timedelta(
+        seconds=DEFAULT_HOLDINGS_SCAN_INTERVAL
+    )
+    assert mock_client.poll_inputs.await_count == 1
+    assert mock_client.read_all_holdings.await_count == 1
+
+    on_input = mock_client.init_kwargs["on_input_data"]
+    on_holding = mock_client.init_kwargs["on_holding_update"]
+
+    # Simulate telemetry push every 10s past the 300s holdings interval.
+    # DataUpdateCoordinator schedules refreshes using loop.time(), while
+    # async_fire_time_changed compares (target - time.time()) against
+    # (task.when() - loop.time()). Advance both clocks together so elapsed
+    # time is counted once.
+    base_wall = dt_util.utcnow()
+    base_loop_time = hass.loop.time()
+    elapsed = 0.0
+    with (
+        patch.object(hass.loop, "time", side_effect=lambda: base_loop_time + elapsed),
+        patch("time.time", side_effect=lambda: base_wall.timestamp() + elapsed),
+    ):
+        # Reschedule both coordinators against the patched clock starting at t=0
+        hub.telemetry.async_set_updated_data(hub.telemetry.data)
+        hub.holdings.async_set_updated_data(hub.holdings.data)
+        for step in range(1, 31):
+            elapsed += 10.0
+            now = base_wall + timedelta(seconds=elapsed)
+            async_fire_time_changed(hass, now)
+            await hass.async_block_till_done()
+            on_input(replace(build_input_data(), soc=29 + step))
+            await hass.async_block_till_done()
+
+    # Fallback input poll stayed suppressed while holdings poll ran on schedule
+    assert mock_client.poll_inputs.await_count == 1
+    assert mock_client.read_all_holdings.await_count == 2
+    assert hub.telemetry.data.soc == 59
+
+    # Holding partial push updates data without rescheduling periodic poll
+    original_unsub = hub.holdings._unsub_refresh
+    assert original_unsub is not None
+    on_holding({21: 256})
+    assert hub.holdings.data.get(21) == 256
+    assert hub.holdings._unsub_refresh is original_unsub
+
+    # Write command updates cached state without rescheduling periodic poll
+    await hub.holdings.async_write_holding(HoldRegister.AC_CHARGE_POWER_CMD, 50)
+    assert hub.holdings._unsub_refresh is original_unsub
+
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+
+async def test_push_dedup_and_disconnect_callback(
     hass: HomeAssistant,
     mock_client: MagicMock,
 ) -> None:
-    """Test polling, reconnects, push callbacks, and disconnect handling."""
-    coordinator = LuxPowerCoordinator(
-        hass,
-        host=TEST_HOST,
-        port=TEST_PORT,
-        datalog=TEST_DATALOG,
-        serial=TEST_SERIAL,
-        model_id=TEST_MODEL,
-        heartbeats=True,
-        scan_interval=30,
-    )
+    """Test telemetry poll echo dedup, holding no-op dedup, and disconnect log."""
+    hub = _create_hub(hass)
 
-    # First poll when disconnected triggers connect()
-    mock_client.connected = False
-    data = await coordinator._async_update_data()
-    mock_client.connect.assert_awaited_once()
-    assert data.inputs.soc == 29
+    telemetry_notifications = 0
+    holdings_notifications = 0
 
-    # Push callbacks before self.data is set
-    pushed_inputs = build_input_data()
-    coordinator._handle_holding_push({21: 128})
-    coordinator._handle_input_push(pushed_inputs)
-    assert coordinator.data.inputs == pushed_inputs
+    def _on_telemetry() -> None:
+        nonlocal telemetry_notifications
+        telemetry_notifications += 1
 
-    # Push callbacks after self.data is set
-    coordinator._handle_holding_push({21: 256})
-    assert coordinator.data.holdings.get(21) == 256
-    coordinator._handle_input_push(pushed_inputs)
-    assert coordinator.data.holdings.get(21) == 256
+    def _on_holdings() -> None:
+        nonlocal holdings_notifications
+        holdings_notifications += 1
 
-    # Disconnect callback logs without raising
-    coordinator._handle_disconnect(RuntimeError("dropped"))
+    unsub_t = hub.telemetry.async_add_listener(_on_telemetry)
+    unsub_h = hub.holdings.async_add_listener(_on_holdings)
 
-    await coordinator.async_shutdown()
+    try:
+        # Holding push before data is populated is ignored safely
+        hub._handle_holding_push({21: 128})
+        assert holdings_notifications == 0
+
+        # First poll establishes connection and caches polled InputData reference
+        mock_client.connected = False
+        polled_inputs = await hub.telemetry._async_update_data()
+        mock_client.connect.assert_awaited_once()
+        assert polled_inputs.soc == 29
+
+        # Echoed push of the exact polled InputData instance is deduplicated
+        hub._handle_input_push(polled_inputs)
+        assert telemetry_notifications == 0
+
+        # New pushed InputData instance updates telemetry and notifies listeners
+        pushed_inputs = build_input_data()
+        hub._handle_input_push(pushed_inputs)
+        assert hub.telemetry.data is pushed_inputs
+        assert telemetry_notifications == 1
+
+        # Populate holdings data
+        hub.holdings.data = await hub.holdings._async_update_data()
+        assert holdings_notifications == 0
+
+        # No-op holding push with unchanged value skips listener notification
+        current_reg_21 = hub.holdings.data.get(21)
+        assert current_reg_21 is not None
+        hub._handle_holding_push({21: current_reg_21})
+        assert holdings_notifications == 0
+
+        # Changed holding push merges and notifies listeners
+        hub._handle_holding_push({21: current_reg_21 ^ 128})
+        assert hub.holdings.data.get(21) == current_reg_21 ^ 128
+        assert holdings_notifications == 1
+
+        # Disconnect callback logs without raising
+        hub._handle_disconnect(RuntimeError("dropped"))
+    finally:
+        unsub_t()
+        unsub_h()
+        await hub.async_shutdown()
+
     mock_client.disconnect.assert_awaited()
 
 
-async def test_coordinator_error_translation_and_commands(
+async def test_error_isolation_and_reconnect_refresh(
     hass: HomeAssistant,
     mock_client: MagicMock,
 ) -> None:
-    """Test UpdateFailed and HomeAssistantError translations."""
-    coordinator = LuxPowerCoordinator(
-        hass,
-        host=TEST_HOST,
-        port=TEST_PORT,
-        datalog=TEST_DATALOG,
-        serial=TEST_SERIAL,
-        model_id=TEST_MODEL,
-        heartbeats=True,
-        scan_interval=30,
-    )
-    coordinator.data = await coordinator._async_update_data()
+    """Command errors keep socket open; transport errors disconnect and reconnect."""
+    hub = _create_hub(hass)
+    try:
+        # Initial connect via telemetry poll
+        mock_client.connected = False
+        hub.telemetry.data = await hub.telemetry._async_update_data()
+        hub.holdings.data = await hub.holdings._async_update_data()
+        assert mock_client.connect.await_count == 1
+        assert mock_client.poll_inputs.await_count == 1
+        assert mock_client.read_all_holdings.await_count == 1
 
-    # Connected already on second poll -> no extra connect()
-    mock_client.connect.reset_mock()
-    await coordinator._async_update_data()
-    mock_client.connect.assert_not_awaited()
+        # Already connected -> no extra connect()
+        await hub.telemetry._async_update_data()
+        assert mock_client.connect.await_count == 1
 
-    # Poll failure raises UpdateFailed and disconnects
-    mock_client.poll_inputs.side_effect = LuxPowerCommandError("poll failed")
-    with pytest.raises(UpdateFailed):
-        await coordinator._async_update_data()
-    mock_client.disconnect.assert_awaited()
+        # LuxPowerCommandError on holdings does NOT disconnect shared socket
+        mock_client.disconnect.reset_mock()
+        mock_client.read_all_holdings.side_effect = LuxPowerCommandError("rejected")
+        with pytest.raises(UpdateFailed):
+            await hub.holdings._async_update_data()
+        mock_client.disconnect.assert_not_awaited()
+        assert mock_client.connected is True
+        mock_client.read_all_holdings.side_effect = None
 
-    # Commands reconnect if disconnected and translate LuxPowerError
-    mock_client.connected = False
-    mock_client.connect.reset_mock()
-    await coordinator.async_write_holding(HoldRegister.AC_CHARGE_POWER_CMD, 50)
-    mock_client.connect.assert_awaited_once()
+        # LuxPowerTimeoutError on telemetry disconnects shared socket
+        mock_client.poll_inputs.side_effect = LuxPowerTimeoutError("timeout")
+        with pytest.raises(UpdateFailed):
+            await hub.telemetry._async_update_data()
+        mock_client.disconnect.assert_awaited_once()
+        assert mock_client.connected is False
+        mock_client.poll_inputs.side_effect = None
 
-    await coordinator.async_set_time_slot(
-        TimeSlotType.AC_CHARGE, 1, TimeSlot(1, 0, 2, 0)
-    )
-    await coordinator.async_sync_time(datetime(2026, 12, 18, 12, 0, 0))
+        # Reconnect via telemetry poll triggers holdings refresh
+        mock_client.poll_inputs.reset_mock()
+        mock_client.read_all_holdings.reset_mock()
+        await hub.telemetry._async_update_data()
+        await hass.async_block_till_done()
+        assert mock_client.connected is True
+        assert mock_client.poll_inputs.await_count == 1
+        assert mock_client.read_all_holdings.await_count == 1
 
-    mock_client.write_holding.side_effect = LuxPowerCommandError("rejected")
-    with pytest.raises(HomeAssistantError):
-        await coordinator.async_write_holding(HoldRegister.AC_CHARGE_POWER_CMD, 50)
+        # LuxPowerConnectionError on holdings disconnects shared socket
+        mock_client.disconnect.reset_mock()
+        mock_client.read_all_holdings.side_effect = LuxPowerConnectionError("reset")
+        with pytest.raises(UpdateFailed):
+            await hub.holdings._async_update_data()
+        mock_client.disconnect.assert_awaited_once()
+        assert mock_client.connected is False
+        mock_client.read_all_holdings.side_effect = None
 
-    # _run_command when coordinator.data is None (fresh coordinator)
-    fresh = LuxPowerCoordinator(
-        hass,
-        host=TEST_HOST,
-        port=TEST_PORT,
-        datalog=TEST_DATALOG,
-        serial=TEST_SERIAL,
-        model_id=TEST_MODEL,
-        heartbeats=True,
-        scan_interval=30,
-    )
-    mock_client.write_holding.side_effect = None
-    await fresh.async_write_holding(HoldRegister.AC_CHARGE_POWER_CMD, 50)
+        # Reconnect via holdings poll triggers telemetry refresh
+        mock_client.poll_inputs.reset_mock()
+        mock_client.read_all_holdings.reset_mock()
+        await hub.holdings._async_update_data()
+        await hass.async_block_till_done()
+        assert mock_client.connected is True
+        assert mock_client.read_all_holdings.await_count == 1
+        assert mock_client.poll_inputs.await_count == 1
+
+        # Other command helpers + error translation
+        await hub.holdings.async_set_switch(lambda c, en: c.set_ac_charge(en), True)
+        await hub.holdings.async_set_time_slot(
+            TimeSlotType.AC_CHARGE, 1, TimeSlot(1, 0, 2, 0)
+        )
+        await hub.holdings.async_sync_time(datetime(2026, 12, 18, 12, 0, 0))
+
+        mock_client.write_holding.side_effect = LuxPowerCommandError("rejected")
+        with pytest.raises(HomeAssistantError):
+            await hub.holdings.async_write_holding(HoldRegister.AC_CHARGE_POWER_CMD, 50)
+    finally:
+        await hub.async_shutdown()
+
+    # Reconnect via write command on a fresh hub (outside 10s debouncer cooldown)
+    # refreshes BOTH telemetry and holdings. Also covers holdings.data is None.
+    fresh = _create_hub(hass)
+    try:
+        mock_client.write_holding.side_effect = None
+        mock_client.connected = True
+        fresh.telemetry.data = await fresh.telemetry._async_update_data()
+        mock_client.connected = False
+        mock_client.poll_inputs.reset_mock()
+        mock_client.read_all_holdings.reset_mock()
+        await fresh.holdings.async_write_holding(HoldRegister.AC_CHARGE_POWER_CMD, 50)
+        await hass.async_block_till_done()
+        assert mock_client.poll_inputs.await_count == 1
+        assert mock_client.read_all_holdings.await_count == 1
+    finally:
+        await fresh.async_shutdown()

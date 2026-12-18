@@ -6,7 +6,6 @@ from pyluxpower import HoldingState
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.lxp_inverters.const import DOMAIN
-from custom_components.lxp_inverters.coordinator import LuxPowerData
 from custom_components.lxp_inverters.switch import SWITCH_DESCRIPTIONS
 from homeassistant.components.switch import DOMAIN as SWITCH_DOMAIN
 from homeassistant.const import (
@@ -69,9 +68,7 @@ async def test_switches_turn_on_off_and_states(
     assert hass.states.get(ac_id).state == STATE_OFF  # type: ignore[union-attr]
 
     # Empty holdings -> unknown
-    coordinator = mock_config_entry.runtime_data
-    coordinator.async_set_updated_data(
-        LuxPowerData(inputs=coordinator.data.inputs, holdings=HoldingState({}))
-    )
+    holdings = mock_config_entry.runtime_data.holdings
+    holdings.async_set_updated_data(HoldingState({}))
     await hass.async_block_till_done()
     assert hass.states.get(eps_id).state == STATE_UNKNOWN  # type: ignore[union-attr]

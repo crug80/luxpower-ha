@@ -15,7 +15,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import LuxPowerConfigEntry
-from .coordinator import LuxPowerCoordinator
+from .coordinator import LuxPowerHoldingsCoordinator
 from .entity import LuxPowerEntity
 
 
@@ -137,21 +137,23 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up LuxPower diagnostic binary sensors."""
-    coordinator = entry.runtime_data
+    coordinator = entry.runtime_data.holdings
     async_add_entities(
         LuxPowerBinarySensorEntity(coordinator, description)
         for description in BINARY_SENSOR_DESCRIPTIONS
     )
 
 
-class LuxPowerBinarySensorEntity(LuxPowerEntity, BinarySensorEntity):
+class LuxPowerBinarySensorEntity(
+    LuxPowerEntity[LuxPowerHoldingsCoordinator], BinarySensorEntity
+):
     """Read-only diagnostic binary sensor for LuxPower register flags."""
 
     entity_description: LuxPowerBinarySensorEntityDescription
 
     def __init__(
         self,
-        coordinator: LuxPowerCoordinator,
+        coordinator: LuxPowerHoldingsCoordinator,
         description: LuxPowerBinarySensorEntityDescription,
     ) -> None:
         super().__init__(coordinator, description.key)
@@ -161,4 +163,4 @@ class LuxPowerBinarySensorEntity(LuxPowerEntity, BinarySensorEntity):
     @override
     def is_on(self) -> bool | None:
         """Return whether the flag bit is enabled."""
-        return self.entity_description.value_fn(self.coordinator.data.holdings)
+        return self.entity_description.value_fn(self.coordinator.data)

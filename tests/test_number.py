@@ -6,7 +6,6 @@ from pyluxpower import HoldingState, HoldRegister
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.lxp_inverters.const import DOMAIN
-from custom_components.lxp_inverters.coordinator import LuxPowerData
 from custom_components.lxp_inverters.number import NUMBER_DESCRIPTIONS
 from homeassistant.components.number import (
     ATTR_VALUE,
@@ -75,9 +74,7 @@ async def test_numbers_read_and_write(
     )
 
     # Missing register returns unknown
-    coordinator = mock_config_entry.runtime_data
-    coordinator.async_set_updated_data(
-        LuxPowerData(inputs=coordinator.data.inputs, holdings=HoldingState({}))
-    )
+    holdings = mock_config_entry.runtime_data.holdings
+    holdings.async_set_updated_data(HoldingState({}))
     await hass.async_block_till_done()
     assert hass.states.get(eod_id).state == STATE_UNKNOWN  # type: ignore[union-attr]

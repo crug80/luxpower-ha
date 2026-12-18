@@ -9,7 +9,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import dt as dt_util
 
 from . import LuxPowerConfigEntry
-from .coordinator import LuxPowerCoordinator
+from .coordinator import LuxPowerHoldingsCoordinator
 from .entity import LuxPowerEntity
 
 SYNC_TIME_DESCRIPTION = ButtonEntityDescription(
@@ -25,16 +25,16 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up LuxPower button entities."""
-    coordinator = entry.runtime_data
+    coordinator = entry.runtime_data.holdings
     async_add_entities([LuxPowerSyncTimeButton(coordinator)])
 
 
-class LuxPowerSyncTimeButton(LuxPowerEntity, ButtonEntity):
+class LuxPowerSyncTimeButton(LuxPowerEntity[LuxPowerHoldingsCoordinator], ButtonEntity):
     """Button to synchronize the inverter internal clock."""
 
     entity_description = SYNC_TIME_DESCRIPTION
 
-    def __init__(self, coordinator: LuxPowerCoordinator) -> None:
+    def __init__(self, coordinator: LuxPowerHoldingsCoordinator) -> None:
         super().__init__(coordinator, SYNC_TIME_DESCRIPTION.key)
 
     @override
