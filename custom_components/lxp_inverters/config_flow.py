@@ -225,7 +225,7 @@ class LuxPowerConfigFlow(ConfigFlow, domain=DOMAIN):
             if not errors:
                 serial = str(connection_data[CONF_SERIAL])
                 await self.async_set_unique_id(serial)
-                self._abort_if_unique_id_mismatch()
+                self._abort_if_unique_id_mismatch(reason="wrong_device")
                 model = get_inverter_model(str(connection_data[CONF_MODEL]))
                 return self.async_update_reload_and_abort(
                     entry,

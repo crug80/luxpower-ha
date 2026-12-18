@@ -39,7 +39,8 @@
     },
     "abort": {
       "already_configured": "This inverter is already configured.",
-      "reconfigure_successful": "Inverter configuration updated successfully."
+      "reconfigure_successful": "Inverter configuration updated successfully.",
+      "wrong_device": "The configured inverter serial does not match the existing entry."
     }
   },
   "options": {
