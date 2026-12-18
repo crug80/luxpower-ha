@@ -1,5 +1,6 @@
 """Tests for LuxPower Inverters config, reconfigure, and options flows."""
 
+from datetime import timedelta
 from unittest.mock import MagicMock, patch
 
 from pyluxpower import (
@@ -16,9 +17,16 @@ from custom_components.lxp_inverters.const import (
     DOMAIN,
 )
 from homeassistant.config_entries import SOURCE_USER
+from homeassistant.const import CONF_HOST, CONF_PORT, CONF_SCAN_INTERVAL
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from tests.conftest import TEST_CONFIG_DATA, TEST_SERIAL
+
+CONNECTION_DATA = {
+    k: v
+    for k, v in TEST_CONFIG_DATA.items()
+    if k not in {CONF_HEARTBEATS, CONF_SCAN_INTERVAL}
+}
 
 
 async def test_user_flow_success(
@@ -39,7 +47,8 @@ async def test_user_flow_success(
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["title"] == f"LXP 6K Hybrid ({TEST_SERIAL})"
-    assert result["data"][CONF_SERIAL] == TEST_SERIAL
+    assert result["data"] == CONNECTION_DATA
+    assert result["options"] == {CONF_HEARTBEATS: True, CONF_SCAN_INTERVAL: 30}
     mock_client.connect.assert_awaited_once()
     mock_client.poll_inputs.assert_awaited_once()
     mock_client.disconnect.assert_awaited_once()
@@ -127,12 +136,14 @@ async def test_reconfigure_flow(
     result = await mock_config_entry.start_reconfigure_flow(hass)
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "reconfigure"
+    schema_keys = {key.schema for key in result["data_schema"].schema}
+    assert schema_keys == {CONF_HOST, CONF_PORT, CONF_DATALOG, CONF_SERIAL, "model"}
 
     # Error path first
     mock_client.connect.side_effect = LuxPowerConnectionError("down")
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"],
-        user_input={**TEST_CONFIG_DATA, "host": "192.168.80.99"},
+        user_input={**CONNECTION_DATA, "host": "192.168.80.99"},
     )
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"base": "cannot_connect"}
@@ -142,12 +153,61 @@ async def test_reconfigure_flow(
     with patch("custom_components.lxp_inverters.async_setup_entry", return_value=True):
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
-            user_input={**TEST_CONFIG_DATA, "host": "192.168.80.99"},
+            user_input={**CONNECTION_DATA, "host": "192.168.80.99"},
         )
 
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reconfigure_successful"
     assert mock_config_entry.data["host"] == "192.168.80.99"
+
+
+async def test_reconfigure_preserves_options_flow_settings(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_client: MagicMock,
+) -> None:
+    """Reconfigure keeps runtime options untouched and validates with active values."""
+    mock_config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    # Update runtime options via Options Flow
+    opt_result = await hass.config_entries.options.async_init(
+        mock_config_entry.entry_id
+    )
+    opt_result = await hass.config_entries.options.async_configure(
+        opt_result["flow_id"],
+        user_input={CONF_HEARTBEATS: False, CONF_SCAN_INTERVAL: 10},
+    )
+    await hass.async_block_till_done()
+    assert opt_result["type"] is FlowResultType.CREATE_ENTRY
+    assert mock_config_entry.options == {
+        CONF_HEARTBEATS: False,
+        CONF_SCAN_INTERVAL: 10,
+    }
+
+    # Reconfigure connection host only; options must stay intact
+    rec_result = await mock_config_entry.start_reconfigure_flow(hass)
+    rec_result = await hass.config_entries.flow.async_configure(
+        rec_result["flow_id"],
+        user_input={**CONNECTION_DATA, CONF_HOST: "192.168.80.99"},
+    )
+    await hass.async_block_till_done()
+
+    assert rec_result["type"] is FlowResultType.ABORT
+    assert rec_result["reason"] == "reconfigure_successful"
+    assert mock_config_entry.data[CONF_HOST] == "192.168.80.99"
+    assert mock_config_entry.options == {
+        CONF_HEARTBEATS: False,
+        CONF_SCAN_INTERVAL: 10,
+    }
+    assert mock_client.init_kwargs["heartbeats"] is False
+    assert mock_config_entry.runtime_data.telemetry.update_interval == timedelta(
+        seconds=10
+    )
+
+    await hass.config_entries.async_unload(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
 
 
 async def test_options_flow(
