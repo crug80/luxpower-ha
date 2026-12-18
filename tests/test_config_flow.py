@@ -168,6 +168,26 @@ async def test_reconfigure_flow(
     assert mock_config_entry.data["host"] == "192.168.80.99"
 
 
+async def test_reconfigure_flow_wrong_device_abort(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_client: MagicMock,
+) -> None:
+    """Test reconfigure aborts with wrong_device when inverter serial changes."""
+    mock_config_entry.add_to_hass(hass)
+
+    result = await mock_config_entry.start_reconfigure_flow(hass)
+    assert result["type"] is FlowResultType.FORM
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        user_input={**CONNECTION_DATA, CONF_SERIAL: "9999999999"},
+    )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "wrong_device"
+    assert mock_config_entry.data[CONF_SERIAL] == TEST_SERIAL
+
+
 async def test_reconfigure_preserves_options_flow_settings(
     hass: HomeAssistant,
     mock_config_entry: MockConfigEntry,
