@@ -1,12 +1,14 @@
 """Tests for LuxPower Inverters integration setup and unload."""
 
+import importlib
 from unittest.mock import MagicMock
 
 from pyluxpower import LuxPowerCommandError, LuxPowerConnectionError
 from pytest_homeassistant.common import MockConfigEntry
 
-from custom_components.lxp_inverters.const import CONF_HEARTBEATS
+from custom_components.lxp_inverters.const import CONF_HEARTBEATS, PLATFORMS
 from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 
 
@@ -74,3 +76,21 @@ async def test_setup_entry_holdings_failure_cleans_up_hub(
 
     assert mock_config_entry.state is ConfigEntryState.SETUP_RETRY
     mock_client.disconnect.assert_awaited_once()
+
+
+def test_platforms_define_parallel_updates() -> None:
+    """Every platform declares PARALLEL_UPDATES per Silver Quality Scale rule."""
+    expected = {
+        Platform.SENSOR: 0,
+        Platform.BINARY_SENSOR: 0,
+        Platform.SWITCH: 1,
+        Platform.NUMBER: 1,
+        Platform.TEXT: 1,
+        Platform.BUTTON: 1,
+    }
+    assert set(PLATFORMS) == set(expected)
+    for platform in PLATFORMS:
+        module = importlib.import_module(
+            f"custom_components.lxp_inverters.{platform.value}"
+        )
+        assert expected[platform] == module.PARALLEL_UPDATES

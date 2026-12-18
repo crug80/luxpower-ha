@@ -12,6 +12,8 @@ from . import LuxPowerConfigEntry
 from .coordinator import LuxPowerHoldingsCoordinator
 from .entity import LuxPowerEntity
 
+PARALLEL_UPDATES = 1
+
 SYNC_TIME_DESCRIPTION = ButtonEntityDescription(
     key="sync_time",
     translation_key="sync_time",
