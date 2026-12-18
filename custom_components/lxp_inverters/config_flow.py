@@ -59,60 +59,43 @@ class _InvalidSerialError(Exception):
     """Sentinel for invalid inverter serial."""
 
 
-def _model_options() -> list[SelectOptionDict]:
-    return [
-        SelectOptionDict(value=model_id, label=model_cls.display_name)
-        for model_id, model_cls in INVERTER_MODELS.items()
-    ]
+_MODEL_OPTIONS: list[SelectOptionDict] = [
+    SelectOptionDict(value=model_id, label=model_cls.display_name)
+    for model_id, model_cls in INVERTER_MODELS.items()
+]
 
+_CONNECTION_FIELDS: dict[Any, Any] = {
+    probatio.Required(CONF_HOST): str,
+    probatio.Required(CONF_PORT, default=DEFAULT_PORT): probatio.All(
+        probatio.Coerce(int), probatio.Range(min=1, max=65535)
+    ),
+    probatio.Required(CONF_DATALOG): str,
+    probatio.Required(CONF_SERIAL): str,
+    probatio.Required(CONF_MODEL, default=DEFAULT_MODEL): SelectSelector(
+        SelectSelectorConfig(
+            options=_MODEL_OPTIONS,
+            mode=SelectSelectorMode.DROPDOWN,
+        )
+    ),
+}
 
-def _connection_schema_fields(defaults: dict[str, Any] | None = None) -> dict[Any, Any]:
-    cfg = defaults or {}
-    return {
-        probatio.Required(CONF_HOST, default=cfg.get(CONF_HOST, "")): str,
-        probatio.Required(
-            CONF_PORT, default=cfg.get(CONF_PORT, DEFAULT_PORT)
-        ): probatio.All(probatio.Coerce(int), probatio.Range(min=1, max=65535)),
-        probatio.Required(CONF_DATALOG, default=cfg.get(CONF_DATALOG, "")): str,
-        probatio.Required(CONF_SERIAL, default=cfg.get(CONF_SERIAL, "")): str,
-        probatio.Required(
-            CONF_MODEL, default=cfg.get(CONF_MODEL, DEFAULT_MODEL)
-        ): SelectSelector(
-            SelectSelectorConfig(
-                options=_model_options(),
-                mode=SelectSelectorMode.DROPDOWN,
+_OPTIONS_FIELDS: dict[Any, Any] = {
+    probatio.Required(CONF_HEARTBEATS, default=DEFAULT_HEARTBEATS): bool,
+    probatio.Required(CONF_SCAN_INTERVAL, default=DEFAULT_SCAN_INTERVAL): (
+        NumberSelector(
+            NumberSelectorConfig(
+                min=MIN_SCAN_INTERVAL,
+                max=MAX_SCAN_INTERVAL,
+                step=1,
+                mode=NumberSelectorMode.BOX,
             )
-        ),
-    }
+        )
+    ),
+}
 
-
-def _build_reconfigure_schema(
-    defaults: dict[str, Any] | None = None,
-) -> probatio.Schema:
-    return probatio.Schema(_connection_schema_fields(defaults))
-
-
-def _build_user_schema(defaults: dict[str, Any] | None = None) -> probatio.Schema:
-    cfg = defaults or {}
-    return probatio.Schema(
-        {
-            **_connection_schema_fields(cfg),
-            probatio.Required(
-                CONF_HEARTBEATS, default=cfg.get(CONF_HEARTBEATS, DEFAULT_HEARTBEATS)
-            ): bool,
-            probatio.Required(
-                CONF_SCAN_INTERVAL,
-                default=cfg.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL),
-            ): NumberSelector(
-                NumberSelectorConfig(
-                    min=MIN_SCAN_INTERVAL,
-                    max=MAX_SCAN_INTERVAL,
-                    step=1,
-                    mode=NumberSelectorMode.BOX,
-                )
-            ),
-        }
-    )
+STEP_RECONFIGURE_DATA_SCHEMA = probatio.Schema(_CONNECTION_FIELDS)
+STEP_USER_DATA_SCHEMA = probatio.Schema({**_CONNECTION_FIELDS, **_OPTIONS_FIELDS})
+OPTIONS_DATA_SCHEMA = probatio.Schema(_OPTIONS_FIELDS)
 
 
 def _extract_connection_data(user_input: dict[str, Any]) -> dict[str, Any]:
@@ -217,7 +200,9 @@ class LuxPowerConfigFlow(ConfigFlow, domain=DOMAIN):
 
         return self.async_show_form(
             step_id="user",
-            data_schema=_build_user_schema(user_input),
+            data_schema=self.add_suggested_values_to_schema(
+                STEP_USER_DATA_SCHEMA, user_input
+            ),
             errors=errors,
         )
 
@@ -248,9 +233,12 @@ class LuxPowerConfigFlow(ConfigFlow, domain=DOMAIN):
                     data_updates=connection_data,
                 )
 
+        suggested_values = user_input if user_input is not None else entry.data
         return self.async_show_form(
             step_id="reconfigure",
-            data_schema=_build_reconfigure_schema(user_input or dict(entry.data)),
+            data_schema=self.add_suggested_values_to_schema(
+                STEP_RECONFIGURE_DATA_SCHEMA, suggested_values
+            ),
             errors=errors,
         )
 
@@ -270,31 +258,25 @@ class LuxPowerOptionsFlow(OptionsFlowWithReload):
                 },
             )
 
-        current_heartbeats = bool(
-            self.config_entry.options.get(
-                CONF_HEARTBEATS,
-                self.config_entry.data.get(CONF_HEARTBEATS, DEFAULT_HEARTBEATS),
-            )
+        suggested_values = {
+            CONF_HEARTBEATS: bool(
+                self.config_entry.options.get(
+                    CONF_HEARTBEATS,
+                    self.config_entry.data.get(CONF_HEARTBEATS, DEFAULT_HEARTBEATS),
+                )
+            ),
+            CONF_SCAN_INTERVAL: int(
+                self.config_entry.options.get(
+                    CONF_SCAN_INTERVAL,
+                    self.config_entry.data.get(
+                        CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
+                    ),
+                )
+            ),
+        }
+        return self.async_show_form(
+            step_id="init",
+            data_schema=self.add_suggested_values_to_schema(
+                OPTIONS_DATA_SCHEMA, suggested_values
+            ),
         )
-        current_interval = int(
-            self.config_entry.options.get(
-                CONF_SCAN_INTERVAL,
-                self.config_entry.data.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL),
-            )
-        )
-        schema = probatio.Schema(
-            {
-                probatio.Required(CONF_HEARTBEATS, default=current_heartbeats): bool,
-                probatio.Required(
-                    CONF_SCAN_INTERVAL, default=current_interval
-                ): NumberSelector(
-                    NumberSelectorConfig(
-                        min=MIN_SCAN_INTERVAL,
-                        max=MAX_SCAN_INTERVAL,
-                        step=1,
-                        mode=NumberSelectorMode.BOX,
-                    )
-                ),
-            }
-        )
-        return self.async_show_form(step_id="init", data_schema=schema)
