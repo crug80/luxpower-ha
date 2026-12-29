@@ -65,16 +65,15 @@ async def test_telemetry_pushes_do_not_starve_holdings_polling(
 
     hub = mock_config_entry.runtime_data
     assert hub.telemetry.update_interval == timedelta(seconds=30)
-    assert hub.holdings.update_interval == timedelta(
-        seconds=DEFAULT_HOLDINGS_SCAN_INTERVAL
-    )
+    assert DEFAULT_HOLDINGS_SCAN_INTERVAL == 900
+    assert hub.holdings.update_interval == timedelta(minutes=15)
     assert mock_client.poll_inputs.await_count == 1
     assert mock_client.read_all_holdings.await_count == 1
 
     on_input = mock_client.init_kwargs["on_input_data"]
     on_holding = mock_client.init_kwargs["on_holding_update"]
 
-    # Simulate telemetry push every 10s past the 300s holdings interval.
+    # Simulate telemetry push every 20s past the 900s holdings interval.
     # DataUpdateCoordinator schedules refreshes using loop.time(), while
     # async_fire_time_changed compares (target - time.time()) against
     # (task.when() - loop.time()). Advance both clocks together so elapsed
@@ -82,6 +81,7 @@ async def test_telemetry_pushes_do_not_starve_holdings_polling(
     base_wall = dt_util.utcnow()
     base_loop_time = hass.loop.time()
     elapsed = 0.0
+    steps = DEFAULT_HOLDINGS_SCAN_INTERVAL // 20
     with (
         patch.object(hass.loop, "time", side_effect=lambda: base_loop_time + elapsed),
         patch("time.time", side_effect=lambda: base_wall.timestamp() + elapsed),
@@ -89,8 +89,8 @@ async def test_telemetry_pushes_do_not_starve_holdings_polling(
         # Reschedule both coordinators against the patched clock starting at t=0
         hub.telemetry.async_set_updated_data(hub.telemetry.data)
         hub.holdings.async_set_updated_data(hub.holdings.data)
-        for step in range(1, 31):
-            elapsed += 10.0
+        for step in range(1, steps + 1):
+            elapsed += 20.0
             now = base_wall + timedelta(seconds=elapsed)
             async_fire_time_changed(hass, now)
             await hass.async_block_till_done()
@@ -100,7 +100,7 @@ async def test_telemetry_pushes_do_not_starve_holdings_polling(
     # Fallback input poll stayed suppressed while holdings poll ran on schedule
     assert mock_client.poll_inputs.await_count == 1
     assert mock_client.read_all_holdings.await_count == 2
-    assert hub.telemetry.data.soc == 59
+    assert hub.telemetry.data.soc == 29 + steps
 
     # Holding partial push updates data without rescheduling periodic poll
     original_unsub = hub.holdings._unsub_refresh
