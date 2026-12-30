@@ -24,7 +24,7 @@ from custom_components.lxp_inverters.const import (
     DOMAIN,
 )
 from custom_components.lxp_inverters.coordinator import LuxPowerHub
-from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE
+from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
@@ -818,5 +818,60 @@ async def test_mid_poll_push_recovery_followed_by_poll_failure_notifies_unavaila
         release_poll.set()
         if refresh_task is not None and not refresh_task.done():
             await refresh_task
+        await hass.config_entries.async_unload(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+
+
+async def test_command_error_syncs_invalidated_holding_immediately(
+    hass: HomeAssistant,
+    entity_registry: er.EntityRegistry,
+    mock_config_entry: MockConfigEntry,
+    mock_client: MagicMock,
+) -> None:
+    """Command error syncs invalidated cache immediately unless just reconnected."""
+    mock_config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    hub = mock_config_entry.runtime_data
+    entity_id = entity_registry.async_get_entity_id(
+        "number", DOMAIN, f"{TEST_SERIAL}_ac_charge_power_limit"
+    )
+    assert entity_id is not None
+    state = hass.states.get(entity_id)
+    assert state is not None and state.state == "100.0"
+
+    try:
+        # Simulate pyluxpower invalidating reg 66 on echo mismatch
+        async def _mismatch_write(register: int, _value: int) -> int:
+            mock_client.holdings.registers.pop(int(register), None)
+            raise LuxPowerCommandError(
+                "Failed to set holding register 66: got 99, expected 80"
+            )
+
+        mock_client.write_holding.side_effect = _mismatch_write
+        with pytest.raises(HomeAssistantError):
+            await hub.holdings.async_write_holding(HoldRegister.AC_CHARGE_POWER_CMD, 80)
+        await hass.async_block_till_done()
+
+        assert hub.holdings.last_update_success is True
+        assert hub.holdings.data.get(HoldRegister.AC_CHARGE_POWER_CMD) is None
+        state = hass.states.get(entity_id)
+        assert state is not None and state.state == STATE_UNKNOWN
+
+        # Guard: command failure right after reconnect must not wipe cached holdings
+        mock_client.connected = False
+
+        async def _reconnect_and_clear() -> None:
+            mock_client.connected = True
+            mock_client.holdings = HoldingState()
+
+        mock_client.connect.side_effect = _reconnect_and_clear
+        with pytest.raises(HomeAssistantError):
+            await hub.holdings.async_write_holding(
+                HoldRegister.DISCHG_POWER_PERCENT_CMD, 50
+            )
+        assert hub.holdings.data.get(HoldRegister.DISCHG_POWER_PERCENT_CMD) == 80
+    finally:
         await hass.config_entries.async_unload(mock_config_entry.entry_id)
         await hass.async_block_till_done()

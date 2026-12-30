@@ -11,6 +11,7 @@ from pyluxpower import (
     HoldRegister,
     InputData,
     LuxPowerClient,
+    LuxPowerCommandError,
     LuxPowerConnectionError,
     LuxPowerError,
     LuxPowerTimeoutError,
@@ -401,12 +402,22 @@ class LuxPowerHoldingsCoordinator(_DeduplicatingCoordinator[HoldingState]):
     async def _run_command(
         self, action: Callable[[LuxPowerClient], Awaitable[object]]
     ) -> None:
+        reconnected = False
         try:
             reconnected = await self.hub.async_ensure_connected()
             await action(self.hub.client)
         except LuxPowerError as err:
             self.hub.record_error(err)
             await self.hub.async_handle_transport_error(err)
+            if (
+                isinstance(err, LuxPowerCommandError)
+                and not reconnected
+                and self.data is not None
+                and self.last_update_success
+            ):
+                self._publish_holdings(
+                    HoldingState(dict(self.hub.client.holdings.registers))
+                )
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
                 translation_key="command_failed",
