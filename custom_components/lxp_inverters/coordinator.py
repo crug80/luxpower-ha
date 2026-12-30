@@ -1,5 +1,6 @@
 """DataUpdateCoordinators and shared TCP hub for LuxPower inverters."""
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 import logging
@@ -60,6 +61,7 @@ class LuxPowerHub:
         self.serial = serial
         self.model: BaseInverterModel = get_inverter_model(model_id)
         self._has_connected = False
+        self._connect_lock = asyncio.Lock()
         self._reconnect_attempts = 0
         self._unsub_reconnect: CALLBACK_TYPE | None = None
         self.reconnect_count = 0
@@ -203,15 +205,16 @@ class LuxPowerHub:
 
     async def async_ensure_connected(self) -> bool:
         """Ensure the shared TCP client is connected; return True if reconnected."""
-        if self.client.connected:
+        async with self._connect_lock:
+            if self.client.connected:
+                self._has_connected = True
+                return False
+            reconnected = self._has_connected
+            await self.client.connect()
             self._has_connected = True
-            return False
-        reconnected = self._has_connected
-        await self.client.connect()
-        self._has_connected = True
-        if reconnected:
-            self.reconnect_count += 1
-        return reconnected
+            if reconnected:
+                self.reconnect_count += 1
+            return reconnected
 
     async def async_handle_transport_error(
         self,
