@@ -1,5 +1,6 @@
 """Tests for LuxPowerHub and split telemetry/holdings coordinators."""
 
+import asyncio
 from dataclasses import replace
 from datetime import datetime, timedelta
 import gc
@@ -23,7 +24,7 @@ from custom_components.lxp_inverters.const import (
     DOMAIN,
 )
 from custom_components.lxp_inverters.coordinator import LuxPowerHub
-from homeassistant.const import STATE_ON, STATE_UNAVAILABLE
+from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
@@ -36,6 +37,7 @@ from tests.conftest import (
     TEST_MODEL,
     TEST_PORT,
     TEST_SERIAL,
+    build_holding_state,
     build_input_data,
 )
 
@@ -180,8 +182,8 @@ async def test_push_dedup_and_disconnect_callback(
 ) -> None:
     """Test value-based dedup for polls, pushes, commands, and disconnect log."""
     hub = _create_hub(hass)
-    assert hub.telemetry.always_update is False
-    assert hub.holdings.always_update is False
+    assert hub.telemetry.always_update is True
+    assert hub.holdings.always_update is True
 
     telemetry_notifications = 0
     holdings_notifications = 0
@@ -625,3 +627,196 @@ async def test_command_connect_failure_does_not_create_unawaited_coroutine(
         issubclass(w.category, RuntimeWarning) and "was never awaited" in str(w.message)
         for w in caught
     )
+
+
+async def test_telemetry_mid_poll_push_keeps_entities_in_sync(
+    hass: HomeAssistant,
+    entity_registry: er.EntityRegistry,
+    mock_config_entry: MockConfigEntry,
+    mock_client: MagicMock,
+) -> None:
+    """In-flight telemetry poll keeps newer mid-poll push without duplicate notify."""
+    mock_config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    hub = mock_config_entry.runtime_data
+    soc_entity_id = entity_registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{TEST_SERIAL}_battery_soc"
+    )
+    assert soc_entity_id is not None
+    soc_state = hass.states.get(soc_entity_id)
+    assert soc_state is not None and soc_state.state == "29"
+
+    notifications = 0
+
+    def _on_telemetry() -> None:
+        nonlocal notifications
+        notifications += 1
+
+    unsub = hub.telemetry.async_add_listener(_on_telemetry)
+    poll_started = asyncio.Event()
+    release_poll = asyncio.Event()
+
+    async def _slow_poll() -> object:
+        poll_started.set()
+        await release_poll.wait()
+        return build_input_data()
+
+    refresh_task: asyncio.Task[None] | None = None
+    try:
+        mock_client.poll_inputs.side_effect = _slow_poll
+        refresh_task = asyncio.create_task(hub.telemetry.async_refresh())
+        await poll_started.wait()
+
+        # Mid-poll push advances SOC to 42% while poll will still return 29%
+        on_input = mock_client.init_kwargs["on_input_data"]
+        on_input(replace(build_input_data(), soc=42))
+        await hass.async_block_till_done()
+        assert hub.telemetry.data.soc == 42
+        soc_state = hass.states.get(soc_entity_id)
+        assert soc_state is not None and soc_state.state == "42"
+        count_after_push = notifications
+
+        # Completing stale poll must not revert data or re-notify listeners
+        release_poll.set()
+        await refresh_task
+        await hass.async_block_till_done()
+        assert hub.telemetry.data.soc == 42
+        soc_state = hass.states.get(soc_entity_id)
+        assert soc_state is not None and soc_state.state == "42"
+        assert notifications == count_after_push
+
+        # A subsequent genuine push back to 29% must update both coordinator & entity
+        on_input(build_input_data())
+        await hass.async_block_till_done()
+        assert hub.telemetry.data.soc == 29
+        soc_state = hass.states.get(soc_entity_id)
+        assert soc_state is not None and soc_state.state == "29"
+        assert notifications == count_after_push + 1
+    finally:
+        release_poll.set()
+        if refresh_task is not None and not refresh_task.done():
+            await refresh_task
+        unsub()
+        await hass.config_entries.async_unload(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+
+
+async def test_holdings_mid_poll_push_keeps_entities_in_sync(
+    hass: HomeAssistant,
+    entity_registry: er.EntityRegistry,
+    mock_config_entry: MockConfigEntry,
+    mock_client: MagicMock,
+) -> None:
+    """Holdings poll matching pre-poll state still notifies after mid-poll push."""
+    mock_config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    hub = mock_config_entry.runtime_data
+    eps_entity_id = entity_registry.async_get_entity_id(
+        "switch", DOMAIN, f"{TEST_SERIAL}_eps_mode"
+    )
+    assert eps_entity_id is not None
+    eps_state = hass.states.get(eps_entity_id)
+    assert eps_state is not None and eps_state.state == STATE_ON
+
+    poll_started = asyncio.Event()
+    release_poll = asyncio.Event()
+
+    async def _slow_holdings_poll() -> HoldingState:
+        poll_started.set()
+        await release_poll.wait()
+        return build_holding_state()
+
+    refresh_task: asyncio.Task[None] | None = None
+    try:
+        mock_client.read_all_holdings.side_effect = _slow_holdings_poll
+        refresh_task = asyncio.create_task(hub.holdings.async_refresh())
+        await poll_started.wait()
+
+        # Partial push toggles EPS off mid-poll
+        on_holding = mock_client.init_kwargs["on_holding_update"]
+        on_holding({int(HoldRegister.FUNC_ENABLE_1): 0})
+        await hass.async_block_till_done()
+        assert hub.holdings.data.get(int(HoldRegister.FUNC_ENABLE_1)) == 0
+        eps_state = hass.states.get(eps_entity_id)
+        assert eps_state is not None and eps_state.state == STATE_OFF
+
+        # Poll finishes returning the pre-poll state (EPS on); entity must match
+        release_poll.set()
+        await refresh_task
+        await hass.async_block_till_done()
+        assert hub.holdings.data.get(int(HoldRegister.FUNC_ENABLE_1)) == (
+            (1 << 0) | (1 << 15)
+        )
+        eps_state = hass.states.get(eps_entity_id)
+        assert eps_state is not None and eps_state.state == STATE_ON
+    finally:
+        release_poll.set()
+        if refresh_task is not None and not refresh_task.done():
+            await refresh_task
+        await hass.config_entries.async_unload(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+
+
+async def test_mid_poll_push_recovery_followed_by_poll_failure_notifies_unavailable(
+    hass: HomeAssistant,
+    entity_registry: er.EntityRegistry,
+    mock_config_entry: MockConfigEntry,
+    mock_client: MagicMock,
+) -> None:
+    """Failed poll after mid-poll push recovery notifies entities as unavailable."""
+    mock_config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    hub = mock_config_entry.runtime_data
+    soc_entity_id = entity_registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{TEST_SERIAL}_battery_soc"
+    )
+    assert soc_entity_id is not None
+
+    # Start from unavailable state (previous_update_success = False)
+    hub._handle_disconnect(None)
+    await hass.async_block_till_done()
+    assert hub.telemetry.last_update_success is False
+    soc_state = hass.states.get(soc_entity_id)
+    assert soc_state is not None and soc_state.state == STATE_UNAVAILABLE
+
+    poll_started = asyncio.Event()
+    release_poll = asyncio.Event()
+
+    async def _failing_slow_poll() -> object:
+        poll_started.set()
+        await release_poll.wait()
+        raise LuxPowerCommandError("rejected")
+
+    refresh_task: asyncio.Task[None] | None = None
+    try:
+        mock_client.poll_inputs.side_effect = _failing_slow_poll
+        refresh_task = asyncio.create_task(hub.telemetry.async_refresh())
+        await poll_started.wait()
+
+        # Mid-poll push temporarily restores availability
+        on_input = mock_client.init_kwargs["on_input_data"]
+        on_input(replace(build_input_data(), soc=42))
+        await hass.async_block_till_done()
+        assert hub.telemetry.last_update_success is True
+        soc_state = hass.states.get(soc_entity_id)
+        assert soc_state is not None and soc_state.state == "42"
+
+        # Non-transport poll failure must still notify listeners back to unavailable
+        release_poll.set()
+        await refresh_task
+        await hass.async_block_till_done()
+        assert hub.telemetry.last_update_success is False
+        soc_state = hass.states.get(soc_entity_id)
+        assert soc_state is not None and soc_state.state == STATE_UNAVAILABLE
+    finally:
+        release_poll.set()
+        if refresh_task is not None and not refresh_task.done():
+            await refresh_task
+        await hass.config_entries.async_unload(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
