@@ -966,3 +966,40 @@ async def test_write_and_holdings_timeout_schedule_single_reconnect(
     finally:
         await hass.config_entries.async_unload(entry.entry_id)
         await hass.async_block_till_done()
+
+
+async def test_concurrent_reconnect_counts_and_refreshes_once(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+) -> None:
+    """Concurrent callers entering async_ensure_connected reconnect only once."""
+    hub = _create_hub(hass)
+    hub._has_connected = True
+    mock_client.connected = False
+    mock_client.connect.reset_mock()
+
+    connect_started = asyncio.Event()
+    release_connect = asyncio.Event()
+
+    async def _slow_connect() -> None:
+        connect_started.set()
+        await release_connect.wait()
+        mock_client.connected = True
+
+    mock_client.connect.side_effect = _slow_connect
+
+    try:
+        task_a = asyncio.create_task(hub.async_ensure_connected())
+        task_b = asyncio.create_task(hub.async_ensure_connected())
+        await connect_started.wait()
+        await asyncio.sleep(0)
+
+        release_connect.set()
+        res_a, res_b = await asyncio.gather(task_a, task_b)
+
+        assert mock_client.connect.await_count == 1
+        assert hub.reconnect_count == 1
+        assert sorted([res_a, res_b]) == [False, True]
+    finally:
+        release_connect.set()
+        await hub.async_shutdown()
