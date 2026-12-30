@@ -875,3 +875,94 @@ async def test_command_error_syncs_invalidated_holding_immediately(
     finally:
         await hass.config_entries.async_unload(mock_config_entry.entry_id)
         await hass.async_block_till_done()
+
+
+async def test_write_and_holdings_timeout_schedule_single_reconnect(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+) -> None:
+    """Write and holdings timeouts schedule a single 10s reconnect timer."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title=f"LXP 6K Hybrid ({TEST_SERIAL})",
+        data={**TEST_CONFIG_DATA, "scan_interval": 3600},
+        unique_id=TEST_SERIAL,
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    hub = entry.runtime_data
+
+    async def _connect() -> None:
+        mock_client.connected = True
+
+    try:
+        # 1. Timeout during write schedules reconnect in 10s even with 3600s interval
+        mock_client.write_holding.side_effect = LuxPowerTimeoutError("write timeout")
+        with pytest.raises(HomeAssistantError):
+            await hub.holdings.async_write_holding(HoldRegister.AC_CHARGE_POWER_CMD, 80)
+        await hass.async_block_till_done()
+
+        assert mock_client.connected is False
+        assert hub.telemetry.last_update_success is False
+        assert hub.holdings.last_update_success is False
+        first_unsub = hub._unsub_reconnect
+        assert first_unsub is not None
+        assert hub._reconnect_attempts == 1
+
+        # Second failed write while offline keeps the same timer & backoff attempt
+        mock_client.connect.side_effect = LuxPowerConnectionError("still down")
+        with pytest.raises(HomeAssistantError):
+            await hub.holdings.async_write_holding(HoldRegister.AC_CHARGE_POWER_CMD, 80)
+        assert hub._unsub_reconnect is first_unsub
+        assert hub._reconnect_attempts == 1
+
+        # Advance 10s -> reconnects and refreshes both coordinators
+        mock_client.connect.side_effect = _connect
+        mock_client.connect.reset_mock()
+        mock_client.poll_inputs.reset_mock()
+        mock_client.read_all_holdings.reset_mock()
+        mock_client.write_holding.side_effect = None
+
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=10))
+        await hass.async_block_till_done()
+
+        assert mock_client.connect.await_count == 1
+        assert mock_client.poll_inputs.await_count == 1
+        assert mock_client.read_all_holdings.await_count == 1
+        assert hub.telemetry.last_update_success is True
+        assert hub.holdings.last_update_success is True
+        assert hub._reconnect_attempts == 0
+        assert hub._unsub_reconnect is None
+
+        # 2. Timeout during holdings poll also schedules a 10s reconnect
+        mock_client.connect.reset_mock()
+        mock_client.poll_inputs.reset_mock()
+        mock_client.read_all_holdings.reset_mock()
+        mock_client.read_all_holdings.side_effect = LuxPowerTimeoutError(
+            "holdings timeout"
+        )
+        await hub.holdings.async_refresh()
+        await hass.async_block_till_done()
+
+        assert mock_client.connected is False
+        assert hub.telemetry.last_update_success is False
+        assert hub.holdings.last_update_success is False
+        assert hub._unsub_reconnect is not None
+        assert hub._reconnect_attempts == 1
+
+        mock_client.read_all_holdings.side_effect = None
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=10))
+        await hass.async_block_till_done()
+
+        assert mock_client.connect.await_count == 1
+        assert mock_client.poll_inputs.await_count == 1
+        assert mock_client.read_all_holdings.await_count == 2
+        assert hub.telemetry.last_update_success is True
+        assert hub.holdings.last_update_success is True
+        assert hub._reconnect_attempts == 0
+        assert hub._unsub_reconnect is None
+    finally:
+        await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()

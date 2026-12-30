@@ -145,8 +145,10 @@ class LuxPowerHub:
         self.hass.async_create_task(self.telemetry.async_refresh())
 
     @callback
-    def _schedule_initial_reconnect(self) -> None:
-        if self._unsub_reconnect is not None:
+    def _schedule_reconnect(self) -> None:
+        if self._unsub_reconnect is not None or (
+            not self.telemetry.last_update_success and self._reconnect_attempts > 0
+        ):
             return
         delay = self._next_backoff_delay()
         _LOGGER.debug("Scheduling reconnect for inverter %s in %ss", self.serial, delay)
@@ -197,7 +199,7 @@ class LuxPowerHub:
         self.record_error(exc)
         err = exc or LuxPowerConnectionError("Disconnected from inverter")
         self._mark_coordinators_unavailable(err)
-        self._schedule_initial_reconnect()
+        self._schedule_reconnect()
 
     async def async_ensure_connected(self) -> bool:
         """Ensure the shared TCP client is connected; return True if reconnected."""
@@ -216,11 +218,14 @@ class LuxPowerHub:
         err: LuxPowerError,
         *,
         exclude: DataUpdateCoordinator[Any] | None = None,
+        schedule_reconnect: bool = True,
     ) -> None:
-        """Disconnect shared socket and mark coordinators unavailable on error."""
+        """Disconnect shared socket, mark unavailable, and schedule reconnect."""
         if isinstance(err, LuxPowerConnectionError | LuxPowerTimeoutError):
             await self.client.disconnect()
             self._mark_coordinators_unavailable(err, exclude=exclude)
+            if schedule_reconnect and self._has_connected:
+                self._schedule_reconnect()
 
     async def async_handle_poll_error(
         self,
@@ -230,7 +235,11 @@ class LuxPowerHub:
     ) -> NoReturn:
         """Handle a polling error and raise a translated UpdateFailed."""
         self.record_error(err)
-        await self.async_handle_transport_error(err, exclude=source)
+        await self.async_handle_transport_error(
+            err,
+            exclude=source,
+            schedule_reconnect=source is not self.telemetry,
+        )
         retry_after: float | None = None
         if (
             source is self.telemetry
