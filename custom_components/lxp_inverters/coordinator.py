@@ -265,7 +265,48 @@ class LuxPowerHub:
         await self.client.disconnect()
 
 
-class LuxPowerTelemetryCoordinator(DataUpdateCoordinator[InputData]):
+class _DeduplicatingCoordinator[DataT](DataUpdateCoordinator[DataT]):
+    """Coordinator that deduplicates notifications against last notified state."""
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        *,
+        name: str,
+        update_interval: timedelta,
+    ) -> None:
+        super().__init__(
+            hass,
+            _LOGGER,
+            name=name,
+            update_interval=update_interval,
+            always_update=True,
+        )
+        self._last_notified_success: bool | None = None
+        self._last_notified_data: DataT | None = None
+
+    @override
+    @callback
+    def async_update_listeners(self) -> None:
+        """Notify listeners only when state changed since last notification."""
+        if (
+            self._last_notified_success == self.last_update_success
+            and self._last_notified_data == self.data
+        ):
+            return
+        self._last_notified_success = self.last_update_success
+        self._last_notified_data = self.data
+        super().async_update_listeners()
+
+    @override
+    @callback
+    def _async_refresh_finished(self) -> None:
+        """Ensure failed refreshes notify listeners if a mid-poll push succeeded."""
+        if not self.last_update_success:
+            self.async_update_listeners()
+
+
+class LuxPowerTelemetryCoordinator(_DeduplicatingCoordinator[InputData]):
     """Coordinator managing real-time input push updates and fallback polling."""
 
     def __init__(
@@ -277,37 +318,23 @@ class LuxPowerTelemetryCoordinator(DataUpdateCoordinator[InputData]):
     ) -> None:
         super().__init__(
             hass,
-            _LOGGER,
             name=f"{DOMAIN}_{hub.serial}_telemetry",
             update_interval=timedelta(seconds=scan_interval),
-            always_update=False,
         )
         self.hub = hub
-        self._skip_listener_update = False
-
-    @override
-    @callback
-    def async_update_listeners(self) -> None:
-        if self._skip_listener_update:
-            return
-        super().async_update_listeners()
+        self._push_generation = 0
 
     @callback
     def async_handle_push(self, inputs: InputData) -> None:
         """Handle pushed telemetry, resetting the fallback polling timer."""
+        self._push_generation += 1
         self.hub.record_telemetry_update("push")
-        if self.last_update_success and self.data == inputs:
-            self._skip_listener_update = True
-            try:
-                self.async_set_updated_data(inputs)
-            finally:
-                self._skip_listener_update = False
-            return
         self.async_set_updated_data(inputs)
 
     @override
     async def _async_update_data(self) -> InputData:
         self.hub.cancel_reconnect_timer()
+        start_generation = self._push_generation
         try:
             reconnected = await self.hub.async_ensure_connected()
             inputs = await self.hub.client.poll_inputs()
@@ -318,10 +345,12 @@ class LuxPowerTelemetryCoordinator(DataUpdateCoordinator[InputData]):
         self.hub.record_telemetry_update("polling")
         if reconnected:
             self.hub.schedule_reconnect_refresh(exclude=self)
+        if self._push_generation != start_generation and self.data is not None:
+            return self.data
         return inputs
 
 
-class LuxPowerHoldingsCoordinator(DataUpdateCoordinator[HoldingState]):
+class LuxPowerHoldingsCoordinator(_DeduplicatingCoordinator[HoldingState]):
     """Coordinator managing periodic holding sync, partial pushes, and writes."""
 
     def __init__(
@@ -333,18 +362,14 @@ class LuxPowerHoldingsCoordinator(DataUpdateCoordinator[HoldingState]):
     ) -> None:
         super().__init__(
             hass,
-            _LOGGER,
             name=f"{DOMAIN}_{hub.serial}_holdings",
             update_interval=timedelta(seconds=scan_interval),
-            always_update=False,
         )
         self.hub = hub
 
     @callback
     def _publish_holdings(self, holdings: HoldingState) -> None:
         """Update cached holding state without rescheduling periodic full polling."""
-        if self.last_update_success and self.data == holdings:
-            return
         self.data = holdings
         self.last_update_success = True
         self.async_update_listeners()
@@ -355,10 +380,7 @@ class LuxPowerHoldingsCoordinator(DataUpdateCoordinator[HoldingState]):
         if self.data is None or not self.last_update_success:
             return
         self.hub.record_holdings_update("push")
-        current = self.data.registers
-        if all(current.get(reg) == val for reg, val in updates.items()):
-            return
-        merged = dict(current)
+        merged = dict(self.data.registers)
         merged.update(updates)
         self._publish_holdings(HoldingState(merged))
 
