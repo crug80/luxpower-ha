@@ -459,11 +459,22 @@ async def test_command_reconnect_does_not_publish_stale_holdings(
         await hass.async_block_till_done()
         assert hub.holdings.last_update_success is False
 
-        # Connected command while holdings unsynced refreshes holdings only
+        # Connected command while both pending refreshes holdings and telemetry
         mock_client.read_all_holdings.side_effect = None
         mock_client.poll_inputs.reset_mock()
         mock_client.read_all_holdings.reset_mock()
         assert mock_client.connected is True
+        await hub.holdings.async_write_holding(HoldRegister.AC_CHARGE_POWER_CMD, 50)
+        await hass.async_block_till_done()
+        assert mock_client.read_all_holdings.await_count == 1
+        assert mock_client.poll_inputs.await_count == 1
+        assert hub.holdings.last_update_success is True
+        assert hub.telemetry.last_update_success is True
+
+        # Holdings-only error while connected refreshes holdings without polling inputs
+        hub.holdings.async_set_update_error(LuxPowerCommandError("holdings only"))
+        mock_client.poll_inputs.reset_mock()
+        mock_client.read_all_holdings.reset_mock()
         await hub.holdings.async_write_holding(HoldRegister.AC_CHARGE_POWER_CMD, 50)
         await hass.async_block_till_done()
         assert mock_client.read_all_holdings.await_count == 1
@@ -1280,4 +1291,38 @@ async def test_short_scan_interval_does_not_preempt_reconnect_backoff(
             assert hub.telemetry._unsub_refresh is not None
     finally:
         await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+
+async def test_command_post_reconnect_refresh_transport_error_keeps_backoff(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_client: MagicMock,
+) -> None:
+    """Transport error in post-command holdings refresh never bypasses hub backoff."""
+    mock_config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    hub = mock_config_entry.runtime_data
+    on_disconnect = mock_client.init_kwargs["on_disconnect"]
+
+    try:
+        mock_client.connected = False
+        on_disconnect(LuxPowerConnectionError("dropped"))
+        await hass.async_block_till_done()
+
+        mock_client.poll_inputs.reset_mock()
+        mock_client.read_all_holdings.side_effect = LuxPowerTimeoutError("sync timeout")
+        await hub.holdings.async_write_holding(HoldRegister.AC_CHARGE_POWER_CMD, 50)
+        await hass.async_block_till_done()
+
+        assert mock_client.connected is False
+        assert mock_client.poll_inputs.await_count == 0
+        assert hub.is_reconnect_scheduled is True
+        assert hub._reconnect_attempts == 1
+        assert hub.holdings.last_update_success is False
+        assert hub.telemetry.last_update_success is False
+    finally:
+        await hass.config_entries.async_unload(mock_config_entry.entry_id)
         await hass.async_block_till_done()

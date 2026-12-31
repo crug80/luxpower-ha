@@ -507,10 +507,8 @@ class LuxPowerHoldingsCoordinator(_DeduplicatingCoordinator[HoldingState]):
 
         if self.hub.is_reconnect_sync_pending(self) or not self.last_update_success:
             await self.async_refresh()
-            self.hub.schedule_reconnect_refresh(exclude=self)
             return
 
-        self.hub.schedule_reconnect_refresh(exclude=self)
         if self.data is not None:
             self._publish_holdings(
                 HoldingState(dict(self.hub.client.holdings.registers))
