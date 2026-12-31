@@ -186,13 +186,14 @@ async def test_diagnostics_runtime_connection_metrics(
         assert diag["connection"]["holdings_last_update_source"] == "push"
         assert diag["connection"]["holdings_consecutive_errors"] == 0
 
-        # Telemetry transport poll failure sets next_reconnect_at via retry_after
+        # Telemetry transport poll failure schedules hub reconnect backoff
         mock_client.poll_inputs.side_effect = LuxPowerConnectionError(
             f"Lost connection to {TEST_HOST}"
         )
         with pytest.raises(UpdateFailed) as exc_info:
             await hub.telemetry._async_update_data()
-        assert exc_info.value.retry_after == 10.0
+        assert exc_info.value.retry_after is None
+        assert hub.is_reconnect_scheduled is True
         mock_client.poll_inputs.side_effect = None
         diag = await async_get_config_entry_diagnostics(hass, mock_config_entry)
         conn = diag["connection"]

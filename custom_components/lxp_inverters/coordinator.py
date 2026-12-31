@@ -134,6 +134,11 @@ class LuxPowerHub:
         """Return the current consecutive reconnect attempt count."""
         return self._reconnect_attempts
 
+    @property
+    def is_reconnect_scheduled(self) -> bool:
+        """Return True while a hub-managed reconnect timer is pending."""
+        return self._unsub_reconnect is not None
+
     @callback
     def cancel_reconnect_timer(self) -> None:
         """Cancel any pending scheduled reconnect attempt."""
@@ -157,16 +162,21 @@ class LuxPowerHub:
     def _handle_reconnect_timer(self, _now: datetime) -> None:
         self._unsub_reconnect = None
         self.next_reconnect_at = None
-        self.hass.async_create_task(self.telemetry.async_refresh())
+        target: DataUpdateCoordinator[Any] = (
+            self.holdings
+            if not self.telemetry.has_listeners and self.holdings.has_listeners
+            else self.telemetry
+        )
+        self.hass.async_create_task(target.async_refresh(), eager_start=False)
 
     @callback
     def _schedule_reconnect(self) -> None:
-        if self._unsub_reconnect is not None or (
-            not self.telemetry.last_update_success and self._reconnect_attempts > 0
-        ):
+        if self._unsub_reconnect is not None:
             return
         delay = self._next_backoff_delay()
         self.next_reconnect_at = dt_util.utcnow() + timedelta(seconds=delay)
+        self.telemetry.cancel_scheduled_refresh()
+        self.holdings.cancel_scheduled_refresh()
         _LOGGER.debug("Scheduling reconnect for inverter %s in %ss", self.serial, delay)
         self._unsub_reconnect = async_call_later(
             self.hass,
@@ -248,14 +258,13 @@ class LuxPowerHub:
         err: LuxPowerError,
         *,
         exclude: DataUpdateCoordinator[Any] | None = None,
-        schedule_reconnect: bool = True,
     ) -> None:
         """Disconnect shared socket, mark unavailable, and schedule reconnect."""
         if isinstance(err, LuxPowerConnectionError | LuxPowerTimeoutError):
             self.last_disconnect_reason = str(err)
             await self.client.disconnect()
             self._mark_coordinators_unavailable(err, exclude=exclude)
-            if schedule_reconnect and self._has_connected:
+            if self._has_connected:
                 self._schedule_reconnect()
 
     async def async_handle_poll_error(
@@ -271,24 +280,11 @@ class LuxPowerHub:
         self.record_error(err, source=error_source)
         if isinstance(err, LuxPowerCommandError):
             self.last_command_error = str(err)
-        await self.async_handle_transport_error(
-            err,
-            exclude=source,
-            schedule_reconnect=source is not self.telemetry,
-        )
-        retry_after: float | None = None
-        if (
-            source is self.telemetry
-            and self._has_connected
-            and isinstance(err, LuxPowerConnectionError | LuxPowerTimeoutError)
-        ):
-            retry_after = float(self._next_backoff_delay())
-            self.next_reconnect_at = dt_util.utcnow() + timedelta(seconds=retry_after)
+        await self.async_handle_transport_error(err, exclude=source)
         raise UpdateFailed(
             translation_domain=DOMAIN,
             translation_key="update_failed",
             translation_placeholders={"error": str(err)},
-            retry_after=retry_after,
         ) from err
 
     @callback
@@ -332,6 +328,7 @@ class _DeduplicatingCoordinator[DataT](DataUpdateCoordinator[DataT]):
     def __init__(
         self,
         hass: HomeAssistant,
+        hub: LuxPowerHub,
         *,
         name: str,
         update_interval: timedelta,
@@ -343,8 +340,28 @@ class _DeduplicatingCoordinator[DataT](DataUpdateCoordinator[DataT]):
             update_interval=update_interval,
             always_update=True,
         )
+        self.hub = hub
         self._last_notified_success: bool | None = None
         self._last_notified_data: DataT | None = None
+
+    @property
+    def has_listeners(self) -> bool:
+        """Return True when at least one listener is subscribed."""
+        return bool(self._listeners)
+
+    @callback
+    def cancel_scheduled_refresh(self) -> None:
+        """Cancel any pending periodic poll timer."""
+        self._async_unsub_refresh()
+
+    @override
+    @callback
+    def _schedule_refresh(self) -> None:
+        """Skip periodic polling while hub reconnect backoff owns retries."""
+        if self.hub.is_reconnect_scheduled:
+            self._async_unsub_refresh()
+            return
+        super()._schedule_refresh()
 
     @override
     @callback
@@ -379,16 +396,17 @@ class LuxPowerTelemetryCoordinator(_DeduplicatingCoordinator[InputData]):
     ) -> None:
         super().__init__(
             hass,
+            hub,
             name=f"{DOMAIN}_{hub.serial}_telemetry",
             update_interval=timedelta(seconds=scan_interval),
         )
-        self.hub = hub
         self._push_generation = 0
 
     @callback
     def async_handle_push(self, inputs: InputData) -> None:
         """Handle pushed telemetry, resetting the fallback polling timer."""
         self._push_generation += 1
+        self.hub.reset_reconnect_backoff()
         self.hub.record_telemetry_update("push")
         self.async_set_updated_data(inputs)
         self.hub.schedule_reconnect_refresh(exclude=self)
@@ -423,10 +441,10 @@ class LuxPowerHoldingsCoordinator(_DeduplicatingCoordinator[HoldingState]):
     ) -> None:
         super().__init__(
             hass,
+            hub,
             name=f"{DOMAIN}_{hub.serial}_holdings",
             update_interval=timedelta(seconds=scan_interval),
         )
-        self.hub = hub
 
     @callback
     def _publish_holdings(self, holdings: HoldingState) -> None:
