@@ -197,6 +197,7 @@ def make_mock_client(
     client.model = get_inverter_model(model_id)
     client.inputs = inputs
     client.holdings = holdings
+    client.unsupported_holding_banks = frozenset()
 
     async def _connect() -> None:
         client.connected = True
