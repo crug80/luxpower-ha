@@ -596,9 +596,11 @@ async def test_reconnect_exponential_backoff_and_reset(
             assert hub.is_reconnect_scheduled is False
             assert hub.next_reconnect_at is None
 
-            # Successful poll resets backoff so the next transport error starts at 10s
+            # Full session sync (telemetry + holdings) resets backoff to 10s
             mock_client.poll_inputs.side_effect = None
             await hub.telemetry._async_update_data()
+            assert hub._reconnect_attempts == 7
+            await hass.async_block_till_done()
             assert hub._reconnect_attempts == 0
             assert hub.is_reconnect_scheduled is False
 
@@ -1323,6 +1325,71 @@ async def test_command_post_reconnect_refresh_transport_error_keeps_backoff(
         assert hub._reconnect_attempts == 1
         assert hub.holdings.last_update_success is False
         assert hub.telemetry.last_update_success is False
+    finally:
+        await hass.config_entries.async_unload(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+
+
+async def test_partial_recovery_does_not_reset_reconnect_backoff(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_client: MagicMock,
+) -> None:
+    """Telemetry succeeding while holdings keeps timing out still scales backoff."""
+    mock_config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    hub = mock_config_entry.runtime_data
+    on_disconnect = mock_client.init_kwargs["on_disconnect"]
+    base_wall = dt_util.utcnow()
+    base_loop_time = hass.loop.time()
+    elapsed = 0.0
+
+    try:
+        with (
+            patch.object(
+                hass.loop, "time", side_effect=lambda: base_loop_time + elapsed
+            ),
+            patch("time.time", side_effect=lambda: base_wall.timestamp() + elapsed),
+            patch(
+                "custom_components.lxp_inverters.coordinator.dt_util.utcnow",
+                side_effect=lambda: base_wall + timedelta(seconds=elapsed),
+            ),
+        ):
+            mock_client.connected = False
+            mock_client.read_all_holdings.side_effect = LuxPowerTimeoutError(
+                "holdings timeout"
+            )
+            on_disconnect(LuxPowerConnectionError("dropped"))
+            await hass.async_block_till_done()
+            assert hub._reconnect_attempts == 1
+            assert hub.next_reconnect_at == base_wall + timedelta(seconds=10)
+
+            # +10s: telemetry succeeds, holdings times out -> 20s backoff
+            elapsed = 10.0
+            async_fire_time_changed(hass, base_wall + timedelta(seconds=elapsed))
+            await hass.async_block_till_done()
+            assert hub._reconnect_attempts == 2
+            assert hub.next_reconnect_at == base_wall + timedelta(seconds=30)
+
+            # +30s (+20s): telemetry succeeds, holdings times out -> 40s backoff
+            elapsed = 30.0
+            async_fire_time_changed(hass, base_wall + timedelta(seconds=elapsed))
+            await hass.async_block_till_done()
+            assert hub._reconnect_attempts == 3
+            assert hub.next_reconnect_at == base_wall + timedelta(seconds=70)
+
+            # +70s (+40s): holdings recovers too -> backoff resets completely
+            mock_client.read_all_holdings.side_effect = None
+            elapsed = 70.0
+            async_fire_time_changed(hass, base_wall + timedelta(seconds=elapsed))
+            await hass.async_block_till_done()
+            assert hub.telemetry.last_update_success is True
+            assert hub.holdings.last_update_success is True
+            assert hub._reconnect_attempts == 0
+            assert hub.is_reconnect_scheduled is False
+            assert hub.next_reconnect_at is None
     finally:
         await hass.config_entries.async_unload(mock_config_entry.entry_id)
         await hass.async_block_till_done()

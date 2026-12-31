@@ -149,9 +149,10 @@ class LuxPowerHub:
 
     @callback
     def reset_reconnect_backoff(self) -> None:
-        """Reset reconnect backoff state after successful communication."""
-        self._reconnect_attempts = 0
+        """Cancel pending reconnect timer and reset attempts once session is synced."""
         self.cancel_reconnect_timer()
+        if not self._pending_reconnect_sync:
+            self._reconnect_attempts = 0
 
     def _next_backoff_delay(self) -> int:
         self._reconnect_attempts += 1
@@ -406,8 +407,8 @@ class LuxPowerTelemetryCoordinator(_DeduplicatingCoordinator[InputData]):
     def async_handle_push(self, inputs: InputData) -> None:
         """Handle pushed telemetry, resetting the fallback polling timer."""
         self._push_generation += 1
-        self.hub.reset_reconnect_backoff()
         self.hub.record_telemetry_update("push")
+        self.hub.reset_reconnect_backoff()
         self.async_set_updated_data(inputs)
         self.hub.schedule_reconnect_refresh(exclude=self)
 
@@ -421,8 +422,8 @@ class LuxPowerTelemetryCoordinator(_DeduplicatingCoordinator[InputData]):
         except LuxPowerError as err:
             await self.hub.async_handle_poll_error(err, source=self)
 
-        self.hub.reset_reconnect_backoff()
         self.hub.record_telemetry_update("polling")
+        self.hub.reset_reconnect_backoff()
         self.hub.schedule_reconnect_refresh(exclude=self)
         if self._push_generation != start_generation and self.data is not None:
             return self.data
@@ -473,8 +474,8 @@ class LuxPowerHoldingsCoordinator(_DeduplicatingCoordinator[HoldingState]):
         except LuxPowerError as err:
             await self.hub.async_handle_poll_error(err, source=self)
 
-        self.hub.reset_reconnect_backoff()
         self.hub.record_holdings_update("polling")
+        self.hub.reset_reconnect_backoff()
         self.hub.schedule_reconnect_refresh(exclude=self)
         return HoldingState(dict(holdings.registers))
 
