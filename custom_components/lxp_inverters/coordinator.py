@@ -64,9 +64,13 @@ class LuxPowerHub:
         self._connect_lock = asyncio.Lock()
         self._reconnect_attempts = 0
         self._unsub_reconnect: CALLBACK_TYPE | None = None
+        self.next_reconnect_at: datetime | None = None
         self.reconnect_count = 0
         self.timeout_count = 0
-        self.consecutive_errors = 0
+        self.telemetry_consecutive_errors = 0
+        self.holdings_consecutive_errors = 0
+        self.last_disconnect_reason: str | None = None
+        self.last_command_error: str | None = None
         self.last_packet_at: datetime | None = None
         self.last_poll_at: datetime | None = None
         self.last_telemetry_poll_at: datetime | None = None
@@ -123,12 +127,18 @@ class LuxPowerHub:
             if coordinator is not exclude:
                 coordinator.async_set_update_error(err)
 
+    @property
+    def reconnect_attempts(self) -> int:
+        """Return the current consecutive reconnect attempt count."""
+        return self._reconnect_attempts
+
     @callback
     def cancel_reconnect_timer(self) -> None:
         """Cancel any pending scheduled reconnect attempt."""
         if self._unsub_reconnect is not None:
             self._unsub_reconnect()
             self._unsub_reconnect = None
+        self.next_reconnect_at = None
 
     @callback
     def reset_reconnect_backoff(self) -> None:
@@ -144,6 +154,7 @@ class LuxPowerHub:
     @callback
     def _handle_reconnect_timer(self, _now: datetime) -> None:
         self._unsub_reconnect = None
+        self.next_reconnect_at = None
         self.hass.async_create_task(self.telemetry.async_refresh())
 
     @callback
@@ -153,6 +164,7 @@ class LuxPowerHub:
         ):
             return
         delay = self._next_backoff_delay()
+        self.next_reconnect_at = dt_util.utcnow() + timedelta(seconds=delay)
         _LOGGER.debug("Scheduling reconnect for inverter %s in %ss", self.serial, delay)
         self._unsub_reconnect = async_call_later(
             self.hass,
@@ -165,7 +177,7 @@ class LuxPowerHub:
         """Record a successful telemetry update from push or active polling."""
         now = dt_util.utcnow()
         self.last_packet_at = now
-        self.consecutive_errors = 0
+        self.telemetry_consecutive_errors = 0
         self.last_update_source = source
         self.telemetry_last_update_source = source
         if source == "polling":
@@ -179,7 +191,7 @@ class LuxPowerHub:
         """Record a successful holdings update from push, polling, or command."""
         now = dt_util.utcnow()
         self.last_packet_at = now
-        self.consecutive_errors = 0
+        self.holdings_consecutive_errors = 0
         self.holdings_last_update_source = source
         if source == "polling":
             self.last_poll_at = now
@@ -189,17 +201,26 @@ class LuxPowerHub:
             self.last_update_source = "push"
 
     @callback
-    def record_error(self, err: Exception | None) -> None:
+    def record_error(
+        self,
+        err: Exception | None,
+        *,
+        source: Literal["telemetry", "holdings", "both"] = "both",
+    ) -> None:
         """Record a connection, timeout, or command error."""
-        self.consecutive_errors += 1
+        if source in ("telemetry", "both"):
+            self.telemetry_consecutive_errors += 1
+        if source in ("holdings", "both"):
+            self.holdings_consecutive_errors += 1
         if isinstance(err, LuxPowerTimeoutError):
             self.timeout_count += 1
 
     @callback
     def _handle_disconnect(self, exc: Exception | None) -> None:
         _LOGGER.debug("Inverter %s disconnected: %s", self.serial, exc)
-        self.record_error(exc)
+        self.record_error(exc, source="both")
         err = exc or LuxPowerConnectionError("Disconnected from inverter")
+        self.last_disconnect_reason = str(err)
         self._mark_coordinators_unavailable(err)
         self._schedule_reconnect()
 
@@ -225,6 +246,7 @@ class LuxPowerHub:
     ) -> None:
         """Disconnect shared socket, mark unavailable, and schedule reconnect."""
         if isinstance(err, LuxPowerConnectionError | LuxPowerTimeoutError):
+            self.last_disconnect_reason = str(err)
             await self.client.disconnect()
             self._mark_coordinators_unavailable(err, exclude=exclude)
             if schedule_reconnect and self._has_connected:
@@ -237,7 +259,12 @@ class LuxPowerHub:
         source: DataUpdateCoordinator[Any] | None = None,
     ) -> NoReturn:
         """Handle a polling error and raise a translated UpdateFailed."""
-        self.record_error(err)
+        error_source: Literal["telemetry", "holdings"] = (
+            "telemetry" if source is self.telemetry else "holdings"
+        )
+        self.record_error(err, source=error_source)
+        if isinstance(err, LuxPowerCommandError):
+            self.last_command_error = str(err)
         await self.async_handle_transport_error(
             err,
             exclude=source,
@@ -250,6 +277,7 @@ class LuxPowerHub:
             and isinstance(err, LuxPowerConnectionError | LuxPowerTimeoutError)
         ):
             retry_after = float(self._next_backoff_delay())
+            self.next_reconnect_at = dt_util.utcnow() + timedelta(seconds=retry_after)
         raise UpdateFailed(
             translation_domain=DOMAIN,
             translation_key="update_failed",
@@ -419,7 +447,8 @@ class LuxPowerHoldingsCoordinator(_DeduplicatingCoordinator[HoldingState]):
             reconnected = await self.hub.async_ensure_connected()
             await action(self.hub.client)
         except LuxPowerError as err:
-            self.hub.record_error(err)
+            self.hub.record_error(err, source="holdings")
+            self.hub.last_command_error = str(err)
             await self.hub.async_handle_transport_error(err)
             if (
                 isinstance(err, LuxPowerCommandError)
