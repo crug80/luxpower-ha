@@ -3,7 +3,7 @@
 from importlib.metadata import version
 from unittest.mock import MagicMock
 
-from pyluxpower import HoldRegister, LuxPowerTimeoutError
+from pyluxpower import HoldingState, HoldRegister, LuxPowerTimeoutError
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.lxp_inverters.const import CONF_DATALOG, CONF_SERIAL
@@ -36,6 +36,16 @@ async def test_diagnostics_redaction(
     assert diag["model"]["model_id"] == "lxp_6k_hybrid"
     assert diag["data"]["inputs"]["soc"] == 29
     assert "21" in diag["data"]["holding_registers"]
+    assert diag["data"]["invalid_time_slots"] == {}
+
+    # Invalid raw time-slot registers are surfaced in diagnostics
+    hub = mock_config_entry.runtime_data
+    hub.holdings.async_set_updated_data(HoldingState({68: 0xFFFF, 69: 0xFFFF}))
+    await hass.async_block_till_done()
+    diag = await async_get_config_entry_diagnostics(hass, mock_config_entry)
+    invalid = diag["data"]["invalid_time_slots"]
+    assert invalid["ac_charge_slot_1"]["registers"] == [0xFFFF, 0xFFFF]
+    assert invalid["ac_charge_slot_1"]["error"]
 
 
 async def test_diagnostics_runtime_connection_metrics(

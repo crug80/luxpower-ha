@@ -1,9 +1,10 @@
 """Text platform for LuxPower inverter schedule time slots."""
 
 from dataclasses import dataclass
+import logging
 from typing import override
 
-from pyluxpower import TimeSlot, TimeSlotType
+from pyluxpower import LuxPowerProtocolError, TimeSlot, TimeSlotType
 
 from homeassistant.components.text import TextEntity, TextEntityDescription
 from homeassistant.const import EntityCategory
@@ -15,6 +16,8 @@ from . import LuxPowerConfigEntry
 from .const import DOMAIN
 from .coordinator import LuxPowerHoldingsCoordinator
 from .entity import LuxPowerEntity
+
+_LOGGER = logging.getLogger(__name__)
 
 PARALLEL_UPDATES = 1
 
@@ -73,15 +76,29 @@ class LuxPowerTimeSlotEntity(LuxPowerEntity[LuxPowerHoldingsCoordinator], TextEn
     ) -> None:
         super().__init__(coordinator, description.key)
         self.entity_description = description
+        self._last_invalid_error: str | None = None
 
     @property
     @override
     def native_value(self) -> str | None:
         """Return the current HH:MM-HH:MM time slot."""
-        slot = self.coordinator.data.get_time_slot(
-            self.entity_description.slot_type,
-            self.entity_description.slot_index,
-        )
+        try:
+            slot = self.coordinator.data.get_time_slot(
+                self.entity_description.slot_type,
+                self.entity_description.slot_index,
+            )
+        except (LuxPowerProtocolError, ValueError) as err:
+            msg = str(err)
+            if self._last_invalid_error != msg:
+                self._last_invalid_error = msg
+                _LOGGER.warning(
+                    "Invalid time slot value for %s (%s): %s",
+                    self.entity_description.key,
+                    self.coordinator.hub.serial,
+                    msg,
+                )
+            return None
+        self._last_invalid_error = None
         return slot.format() if slot is not None else None
 
     @override
