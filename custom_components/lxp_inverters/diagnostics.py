@@ -84,9 +84,7 @@ async def async_get_config_entry_diagnostics(
             "holdings_consecutive_errors": hub.holdings_consecutive_errors,
             "last_disconnect_reason": _redact_text(hub.last_disconnect_reason, hub),
             "last_command_error": _redact_text(hub.last_command_error, hub),
-            "unsupported_holding_banks": sorted(
-                getattr(hub.client, "unsupported_holding_banks", ())
-            ),
+            "unsupported_holding_banks": sorted(hub.client.unsupported_holding_banks),
             "last_update_source": hub.last_update_source,
             "telemetry_last_update_source": hub.telemetry_last_update_source,
             "holdings_last_update_source": hub.holdings_last_update_source,
