@@ -459,6 +459,8 @@ class LuxPowerHoldingsCoordinator(_DeduplicatingCoordinator[HoldingState]):
         if self.data is None or not self.last_update_success:
             return
         self.hub.record_holdings_update("push")
+        if all(self.data.registers.get(reg) == val for reg, val in updates.items()):
+            return
         merged = dict(self.data.registers)
         merged.update(updates)
         self._publish_holdings(HoldingState(merged))

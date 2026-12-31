@@ -238,10 +238,12 @@ async def test_push_dedup_and_disconnect_callback(
         await hub.holdings.async_sync_time(datetime(2026, 12, 18, 12, 0, 0))
         assert holdings_notifications == 1
 
-        # No-op holding push with unchanged value skips listener notification
+        # No-op holding push with unchanged value skips copy & listener notification
         current_reg_21 = hub.holdings.data.get(21)
         assert current_reg_21 is not None
+        previous_holdings = hub.holdings.data
         hub._handle_holding_push({21: current_reg_21})
+        assert hub.holdings.data is previous_holdings
         assert holdings_notifications == 1
 
         # Changed holding push merges and notifies listeners
