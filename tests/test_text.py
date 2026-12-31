@@ -25,6 +25,7 @@ async def test_text_time_slots_read_write_and_validation(
     entity_registry: er.EntityRegistry,
     mock_config_entry: MockConfigEntry,
     mock_client: MagicMock,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Test all 12 time slots read/write and reject invalid formats."""
     mock_config_entry.add_to_hass(hass)
@@ -75,3 +76,30 @@ async def test_text_time_slots_read_write_and_validation(
     holdings.async_set_updated_data(HoldingState({}))
     await hass.async_block_till_done()
     assert hass.states.get(slot1_id).state == STATE_UNKNOWN  # type: ignore[union-attr]
+
+    # Invalid device registers (0xFFFF) -> unknown with deduplicated warning
+    caplog.clear()
+    holdings.async_set_updated_data(HoldingState({68: 0xFFFF, 69: 0xFFFF}))
+    await hass.async_block_till_done()
+    assert hass.states.get(slot1_id).state == STATE_UNKNOWN  # type: ignore[union-attr]
+    warnings = [
+        rec
+        for rec in caplog.records
+        if rec.levelname == "WARNING" and "ac_charge_slot_1" in rec.message
+    ]
+    assert len(warnings) == 1
+
+    # Re-reading the same invalid registers does not emit duplicate warnings
+    assert entity_obj.native_value is None
+    warnings = [
+        rec
+        for rec in caplog.records
+        if rec.levelname == "WARNING" and "ac_charge_slot_1" in rec.message
+    ]
+    assert len(warnings) == 1
+
+    # Valid registers recover cleanly
+    start_reg, end_reg = TimeSlot(15, 30, 17, 0).to_registers()
+    holdings.async_set_updated_data(HoldingState({68: start_reg, 69: end_reg}))
+    await hass.async_block_till_done()
+    assert hass.states.get(slot1_id).state == "15:30-17:00"  # type: ignore[union-attr]

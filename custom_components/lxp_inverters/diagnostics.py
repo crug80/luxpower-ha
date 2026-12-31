@@ -5,6 +5,8 @@ from datetime import datetime
 from importlib.metadata import version
 from typing import Any
 
+from pyluxpower import TIME_SLOT_REGISTERS, HoldingState, LuxPowerProtocolError
+
 from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.const import CONF_HOST
 from homeassistant.core import HomeAssistant
@@ -17,6 +19,23 @@ TO_REDACT = {CONF_HOST, CONF_DATALOG, CONF_SERIAL}
 
 def _format_dt(value: datetime | None) -> str | None:
     return value.isoformat() if value is not None else None
+
+
+def _invalid_time_slots(holdings: HoldingState) -> dict[str, dict[str, Any]]:
+    """Report time slots whose raw holding registers cannot be decoded."""
+    invalid: dict[str, dict[str, Any]] = {}
+    for (slot_type, slot_index), base_reg in TIME_SLOT_REGISTERS.items():
+        try:
+            holdings.get_time_slot(slot_type, slot_index)
+        except (LuxPowerProtocolError, ValueError) as err:
+            invalid[f"{slot_type.value}_slot_{slot_index}"] = {
+                "registers": [
+                    holdings.get(base_reg),
+                    holdings.get(base_reg + 1),
+                ],
+                "error": str(err),
+            }
+    return invalid
 
 
 async def async_get_config_entry_diagnostics(
@@ -58,5 +77,6 @@ async def async_get_config_entry_diagnostics(
                 str(reg): val
                 for reg, val in sorted(hub.holdings.data.registers.items())
             },
+            "invalid_time_slots": _invalid_time_slots(hub.holdings.data),
         },
     }
