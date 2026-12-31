@@ -62,6 +62,8 @@ class LuxPowerHub:
         self.model: BaseInverterModel = get_inverter_model(model_id)
         self._has_connected = False
         self._connect_lock = asyncio.Lock()
+        self._pending_reconnect_sync: set[DataUpdateCoordinator[Any]] = set()
+        self._reconnect_refresh_scheduled: set[DataUpdateCoordinator[Any]] = set()
         self._reconnect_attempts = 0
         self._unsub_reconnect: CALLBACK_TYPE | None = None
         self.next_reconnect_at: datetime | None = None
@@ -178,6 +180,7 @@ class LuxPowerHub:
         now = dt_util.utcnow()
         self.last_packet_at = now
         self.telemetry_consecutive_errors = 0
+        self._pending_reconnect_sync.discard(self.telemetry)
         self.last_update_source = source
         self.telemetry_last_update_source = source
         if source == "polling":
@@ -197,6 +200,7 @@ class LuxPowerHub:
             self.last_poll_at = now
             self.last_holdings_poll_at = now
             self.last_update_source = "polling"
+            self._pending_reconnect_sync.discard(self.holdings)
         elif source == "push":
             self.last_update_source = "push"
 
@@ -235,6 +239,8 @@ class LuxPowerHub:
             self._has_connected = True
             if reconnected:
                 self.reconnect_count += 1
+                self._pending_reconnect_sync = {self.telemetry, self.holdings}
+                self._reconnect_refresh_scheduled.clear()
             return reconnected
 
     async def async_handle_transport_error(
@@ -286,17 +292,31 @@ class LuxPowerHub:
         ) from err
 
     @callback
+    def is_reconnect_sync_pending(
+        self, coordinator: DataUpdateCoordinator[Any]
+    ) -> bool:
+        """Return True if coordinator still awaits a full sync after reconnect."""
+        return coordinator in self._pending_reconnect_sync
+
+    @callback
     def schedule_reconnect_refresh(
         self, *, exclude: DataUpdateCoordinator[Any]
     ) -> None:
-        """Trigger immediate full refresh on sibling coordinator(s) after reconnect."""
+        """Trigger immediate full refresh on unsynced sibling coordinator(s)."""
         coordinators: tuple[DataUpdateCoordinator[Any], ...] = (
             self.telemetry,
             self.holdings,
         )
         for coordinator in coordinators:
-            if coordinator is not exclude:
-                self.hass.async_create_task(coordinator.async_refresh())
+            if (
+                coordinator is not exclude
+                and coordinator in self._pending_reconnect_sync
+                and coordinator not in self._reconnect_refresh_scheduled
+            ):
+                self._reconnect_refresh_scheduled.add(coordinator)
+                self.hass.async_create_task(
+                    coordinator.async_refresh(), eager_start=False
+                )
 
     async def async_shutdown(self) -> None:
         """Shut down both coordinators and close the shared TCP client."""
@@ -371,21 +391,21 @@ class LuxPowerTelemetryCoordinator(_DeduplicatingCoordinator[InputData]):
         self._push_generation += 1
         self.hub.record_telemetry_update("push")
         self.async_set_updated_data(inputs)
+        self.hub.schedule_reconnect_refresh(exclude=self)
 
     @override
     async def _async_update_data(self) -> InputData:
         self.hub.cancel_reconnect_timer()
         start_generation = self._push_generation
         try:
-            reconnected = await self.hub.async_ensure_connected()
+            await self.hub.async_ensure_connected()
             inputs = await self.hub.client.poll_inputs()
         except LuxPowerError as err:
             await self.hub.async_handle_poll_error(err, source=self)
 
         self.hub.reset_reconnect_backoff()
         self.hub.record_telemetry_update("polling")
-        if reconnected:
-            self.hub.schedule_reconnect_refresh(exclude=self)
+        self.hub.schedule_reconnect_refresh(exclude=self)
         if self._push_generation != start_generation and self.data is not None:
             return self.data
         return inputs
@@ -428,23 +448,21 @@ class LuxPowerHoldingsCoordinator(_DeduplicatingCoordinator[HoldingState]):
     @override
     async def _async_update_data(self) -> HoldingState:
         try:
-            reconnected = await self.hub.async_ensure_connected()
+            await self.hub.async_ensure_connected()
             holdings = await self.hub.client.read_all_holdings()
         except LuxPowerError as err:
             await self.hub.async_handle_poll_error(err, source=self)
 
         self.hub.reset_reconnect_backoff()
         self.hub.record_holdings_update("polling")
-        if reconnected:
-            self.hub.schedule_reconnect_refresh(exclude=self)
+        self.hub.schedule_reconnect_refresh(exclude=self)
         return HoldingState(dict(holdings.registers))
 
     async def _run_command(
         self, action: Callable[[LuxPowerClient], Awaitable[object]]
     ) -> None:
-        reconnected = False
         try:
-            reconnected = await self.hub.async_ensure_connected()
+            await self.hub.async_ensure_connected()
             await action(self.hub.client)
         except LuxPowerError as err:
             self.hub.record_error(err, source="holdings")
@@ -452,7 +470,7 @@ class LuxPowerHoldingsCoordinator(_DeduplicatingCoordinator[HoldingState]):
             await self.hub.async_handle_transport_error(err)
             if (
                 isinstance(err, LuxPowerCommandError)
-                and not reconnected
+                and not self.hub.is_reconnect_sync_pending(self)
                 and self.data is not None
                 and self.last_update_success
             ):
@@ -467,12 +485,12 @@ class LuxPowerHoldingsCoordinator(_DeduplicatingCoordinator[HoldingState]):
 
         self.hub.record_holdings_update("command")
 
-        if reconnected or not self.last_update_success:
-            if reconnected:
-                self.hub.schedule_reconnect_refresh(exclude=self)
+        if self.hub.is_reconnect_sync_pending(self) or not self.last_update_success:
             await self.async_refresh()
+            self.hub.schedule_reconnect_refresh(exclude=self)
             return
 
+        self.hub.schedule_reconnect_refresh(exclude=self)
         if self.data is not None:
             self._publish_holdings(
                 HoldingState(dict(self.hub.client.holdings.registers))

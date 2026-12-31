@@ -561,6 +561,7 @@ async def test_reconnect_exponential_backoff_and_reset(
             await hub.holdings._async_update_data()
         assert exc_info.value.retry_after is None
         assert hub._reconnect_attempts == 7
+        mock_client.read_all_holdings.side_effect = None
 
         # Command error on telemetry does NOT set retry_after
         mock_client.poll_inputs.side_effect = LuxPowerCommandError("bad frame")
@@ -1003,3 +1004,100 @@ async def test_concurrent_reconnect_counts_and_refreshes_once(
     finally:
         release_connect.set()
         await hub.async_shutdown()
+
+
+async def test_reconnect_followed_by_command_error_still_recovers_sibling(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_client: MagicMock,
+) -> None:
+    """Sibling sync remains pending when reconnect hits an app-level error."""
+    mock_config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    hub = mock_config_entry.runtime_data
+    on_disconnect = mock_client.init_kwargs["on_disconnect"]
+    on_input = mock_client.init_kwargs["on_input_data"]
+
+    try:
+        # 1. Telemetry reconnects, poll hits command error; next poll recovers both
+        mock_client.connected = False
+        on_disconnect(LuxPowerConnectionError("dropped"))
+        await hass.async_block_till_done()
+
+        mock_client.poll_inputs.reset_mock()
+        mock_client.read_all_holdings.reset_mock()
+        mock_client.poll_inputs.side_effect = LuxPowerCommandError("bad input reply")
+        await hub.telemetry.async_refresh()
+        await hass.async_block_till_done()
+
+        assert mock_client.connected is True
+        assert hub.telemetry.last_update_success is False
+        assert hub.holdings.last_update_success is False
+        assert mock_client.read_all_holdings.await_count == 0
+
+        mock_client.poll_inputs.side_effect = None
+        await hub.telemetry.async_refresh()
+        await hass.async_block_till_done()
+
+        assert mock_client.read_all_holdings.await_count == 1
+        assert hub.telemetry.last_update_success is True
+        assert hub.holdings.last_update_success is True
+
+        # 2. Push after reconnect command error triggers sibling once (no spam loop)
+        mock_client.connected = False
+        on_disconnect(LuxPowerConnectionError("dropped again"))
+        await hass.async_block_till_done()
+
+        mock_client.read_all_holdings.reset_mock()
+        mock_client.poll_inputs.side_effect = LuxPowerCommandError("bad input reply")
+        await hub.telemetry.async_refresh()
+        await hass.async_block_till_done()
+
+        mock_client.poll_inputs.side_effect = None
+        mock_client.read_all_holdings.side_effect = LuxPowerCommandError(
+            "persistent holdings error"
+        )
+        on_input(replace(build_input_data(), soc=40))
+        await hass.async_block_till_done()
+        assert hub.telemetry.last_update_success is True
+        assert hub.holdings.last_update_success is False
+        assert mock_client.read_all_holdings.await_count == 1
+
+        on_input(replace(build_input_data(), soc=41))
+        await hass.async_block_till_done()
+        assert mock_client.read_all_holdings.await_count == 1
+
+        # 3. Command reconnect failing with command error still syncs on next write
+        mock_client.read_all_holdings.side_effect = None
+        mock_client.connected = False
+        on_disconnect(LuxPowerConnectionError("dropped third time"))
+        await hass.async_block_till_done()
+
+        mock_client.poll_inputs.reset_mock()
+        mock_client.read_all_holdings.reset_mock()
+
+        async def _reconnect_empty_cache() -> None:
+            mock_client.connected = True
+            mock_client.holdings = HoldingState()
+
+        mock_client.connect.side_effect = _reconnect_empty_cache
+        mock_client.write_holding.side_effect = LuxPowerCommandError("rejected")
+        with pytest.raises(HomeAssistantError):
+            await hub.holdings.async_write_holding(HoldRegister.AC_CHARGE_POWER_CMD, 50)
+        assert hub.holdings.data.get(HoldRegister.AC_CHARGE_POWER_CMD) == 100
+        assert mock_client.poll_inputs.await_count == 0
+        assert mock_client.read_all_holdings.await_count == 0
+
+        mock_client.write_holding.side_effect = None
+        await hub.holdings.async_write_holding(HoldRegister.AC_CHARGE_POWER_CMD, 50)
+        await hass.async_block_till_done()
+
+        assert mock_client.poll_inputs.await_count == 1
+        assert mock_client.read_all_holdings.await_count == 1
+        assert hub.telemetry.last_update_success is True
+        assert hub.holdings.last_update_success is True
+    finally:
+        await hass.config_entries.async_unload(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
